@@ -15,7 +15,7 @@ export class Gpu {
   private hata: string | null = null;
   private constructor(readonly d: GPUDevice, readonly bilgi: string) {
     d.addEventListener('uncapturederror', (e) => { this.hata ??= (e as GPUUncapturedErrorEvent).error.message; });
-    /* derleme sayacı ve sırası: bütün hatlar buradan geçer */ const D = d as unknown as Record<string, (q: { vertex?: { module: object }; compute?: { module: object } }) => Promise<unknown>>, BOY = new WeakMap<object, number>(), M = d.createShaderModule?.bind(d); if (M) d.createShaderModule = (q) => { const m = M(q); BOY.set(m, q.code.length); return m; }; for (const ad of ['createRenderPipelineAsync', 'createComputePipelineAsync']) { const f = D[ad]?.bind(d); if (f) D[ad] = (q) => ARKA.derle(HATSIRA.iste(BOY.get((q.compute ?? q.vertex)?.module ?? q) ?? 0, () => f(q))); }
+    /* derleme sayacı ve sırası: bütün hatlar buradan geçer */ const D = d as unknown as Record<string, (q: { vertex?: { module: object }; compute?: { module: object } }) => Promise<unknown>>, BOY = new WeakMap<object, [boy: number, ad: string]>(), M = d.createShaderModule?.bind(d); if (M) d.createShaderModule = (q) => { const m = M(q); BOY.set(m, [q.code.length, q.label ?? '']); return m; }; for (const ad of ['createRenderPipelineAsync', 'createComputePipelineAsync']) { const f = D[ad]?.bind(d); if (f) D[ad] = (q) => { const [boy, modul] = BOY.get((q.compute ?? q.vertex)?.module ?? q) ?? [0, '']; return ARKA.derle(HATSIRA.iste(boy, () => f(q), modul)); }; }
     void d.lost.then((e) => { if (e.reason !== 'destroyed') this.hata = `CİHAZ KAYBI: ${e.message}`; });
   }
   static async ac(): Promise<Gpu> {

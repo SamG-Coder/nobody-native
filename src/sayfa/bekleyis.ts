@@ -52,8 +52,9 @@ export class Bekleyis {
     const gy = govdeYer(this.M0, donus(h.bas[0] + ek[0], h.bas[1] + ek[1], h.bas[2]), PIVOT, h.basYer.map((v) => v / 1000) as V3, h.c.huy.govde); this.perde.siluet(gorus(b), gy.M.map((r, i) => [...r, gy.T[i]]), gy.R, PIVOT, gy.yer, h.nefes, b.goz, this.isik(kam), this.goz && !this.az ? parilti(h, gy, b, this.goz, yum(...BELIR, this.t), ek) : undefined, (2 * b.tan) / boy); this.perde.goster(null, 1);
     const s = performance.now() - t0; this.is[0] += s; this.is[1] = Math.max(this.is[1], s); this.is[2]++;
   }
+  /** İki kare arası en az, sn. */ enAz = 0.004;
   /** Ekran tazelendikçe; kart ya da işlemci meşgulken kare atlanır, yavaş harekette görünmez. */
-  dongu = (simdi: number): void => { if (this.dur_) return; requestAnimationFrame(this.dongu); if (this.az) { const [e, b] = this.boy(); if (e === this.cizilen[0] && b === this.cizilen[1]) return; this.cizilen = [e, b]; } const dt = this.once ? (simdi - this.once) / 1000 : 1 / 60; if (dt < 0.004) return; this.once = simdi; this.enUzun = Math.max(this.enUzun, 1000 * dt); this.kare(Math.min(dt, 0.25)); };
+  dongu = (simdi: number): void => { if (this.dur_) return; requestAnimationFrame(this.dongu); if (this.az) { const [e, b] = this.boy(); if (e === this.cizilen[0] && b === this.cizilen[1]) return; this.cizilen = [e, b]; } const dt = this.once ? (simdi - this.once) / 1000 : 1 / 60; if (this.once && dt < this.enAz) return; this.once = simdi; this.enUzun = Math.max(this.enUzun, 1000 * dt); this.kare(Math.min(dt, 0.25)); };
   /** durağan siluet yalnız pencere değişince yeniden çizilir */ private cizilen: readonly [number, number] = [0, 0];
   dur(): void { this.dur_ = true; }
 }

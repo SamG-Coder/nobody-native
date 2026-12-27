@@ -36,7 +36,7 @@ fn uz2(d: vec2f, yn: vec2f, a: f32) -> f32 { let x = dot(d, yn); let y = d.x * y
 
 const W = 6; const YOK = 255u;
 // A–B kenarı: AB çaplı (yönlü) daire boşsa. Boşluk koşulu: ⟨A-C, B-C⟩ < 0 olan C yok. Ölçü kenarın ORTASINDAN okunur: iki uç aynı kararı verir.
-@compute @workgroup_size(8, 8) fn gabriel(@builtin(global_invocation_id) g: vec3u) {
+@compute @workgroup_size(8, 8) fn gabriel(@builtin(global_invocation_id) g0: vec3u) { let g = vec3u(g0.xy + u.faz, 0u); // faz: bandın başı (deri.ts)
   if (any(g.xy >= vec2u(u.n))) { return; } let h = vec2i(g.xy); let i = g.y * u.n + g.x; K[i] = vec2u(0xffffffffu); let k = D[i]; if (k == 0u) { return; }
   let e4 = vec2u(min(h + 5, vec2i(i32(u.n) - 1))); let e0 = vec2u(max(h - 5, vec2i(0))); if ((karoda(e0) | karoda(e4) | karoda(vec2u(e0.x, e4.y)) | karoda(vec2u(e4.x, e0.y))) == 0u) { return; }
   let p = (vec2f(h) + dugYer(k)) * u.c; let A = harita(p, 4).xyz;
@@ -54,7 +54,7 @@ fn kareUzak(a: vec2f, b: vec2f, r: f32) -> f32 {
   var m = min(length(max(abs(a) - r, vec2f(0.0))), length(max(abs(b) - r, vec2f(0.0)))); for (var i = 0; i < 4; i++) { let k = vec2f(select(-r, r, (i & 1) == 1), select(-r, r, i > 1)); m = min(m, distance(k, a + clamp(dot(k - a, d) / dot(d, d), 0.0, 1.0) * d)); } return m;
 }
 // Hücre kaydı 16 B: 7 kenar × 14 bit (A: ±4 hücre, B - A: ±6 hücre) + 4 gözenek × 7 bit (±5 hücre).
-@compute @workgroup_size(8, 8) fn hucre(@builtin(global_invocation_id) g: vec3u) {
+@compute @workgroup_size(8, 8) fn hucre(@builtin(global_invocation_id) g0: vec3u) { let g = vec3u(g0.xy + u.faz, 0u);
   if (any(g.xy >= vec2u(u.n))) { return; } let sf = karoda(g.xy); if (sf == 0u) { return; } let h = vec2i(g.xy); let o = (vec2f(h) + 0.5) * u.c; let A = harita(o, 4).xyz; let m0 = harita(o, 0); let m1 = harita(o, 1); let yn = yonu(m0.xy); let L = m1.x;
   let oy = olukYon(o, u.tohum); var kk: array<u32, 7>; var ke: array<f32, 7>; for (var i = 0u; i < 7u; i++) { kk[i] = 16383u; ke[i] = 0.0; } var dusen = 0.0;
   for (var y = -4; y <= 4; y++) { for (var x = -4; x <= 4; x++) {

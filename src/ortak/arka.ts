@@ -37,7 +37,7 @@ export class ArkaSira {
   private kur(): void { const gerek = this.kip === 'kare' && this.bekleyen.length > 0; if (gerek && !this.bekci) this.bekci = setInterval(() => { if (!this.bekleyen.length || this.kip !== 'kare') { clearInterval(this.bekci!); this.bekci = null; } else if (this.saat() - this.sonKare > 400) { this.hak = 1; this.dagit(); } }, 200); }
   private ilk(): (typeof this.bekleyen)[number] | undefined { let en: (typeof this.bekleyen)[number] | undefined, o = -1e9; for (const b of this.bekleyen) { if (this.kapali.has(b.is)) continue; const q = b.oncelik(); if (q > o) { o = q; en = b; } } return en; }
   /** Perde arkasında kartta aynı anda kaç parça: kart hiç boş kalmasın, ama yavaş kartta siluetin karesi altı ağır parçanın ardında beklemesin. İki parçada ölçü yine kartın hızıdır; tek parçada haberin gecikmesi de sayılır, o yüzden ancak çok ağırda. */
-  get aceleYolda(): number { const p = Math.max(this.parca.alan, this.parca.yas); return p > 30 ? 1 : p > 12 ? 2 : 6; }
+  get aceleYolda(): number { const p = Math.max(this.parca.alan, this.parca.yas); return Math.min(this.enAcele, p > 30 ? 1 : p > 12 ? 2 : 6); } /** Usul açılışın sınırı (src/sayfa/usul.ts). */ enAcele = Infinity;
   private dagit(): void {
     while (this.bekleyen.length && this.yolda < (this.kip === 'acele' ? this.aceleYolda : this.enYolda) && (this.kip === 'serbest' || this.kip === 'acele' || (this.kip === 'kare' && this.hak > 0))) { const b = this.ilk(); if (!b) break; this.bekleyen.splice(this.bekleyen.indexOf(b), 1); this.hak--; b.ver(); }
   }

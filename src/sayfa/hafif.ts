@@ -15,6 +15,19 @@ export function kartHafif(vendor: string, mimari: string, aciklama: string, enBu
 }
 export const hafifMi = (sayfa: boolean | null, g: Gpu): boolean => { if (sayfa !== null) return sayfa; const i = g.d.adapterInfo; return kartHafif(i?.vendor ?? '', i?.architecture ?? '', i?.description ?? g.bilgi, g.d.limits.maxBufferSize); };
 
+/** Adından tanınan zayıf kartlar: AMD tümleşikleri ve küçükleri, NVIDIA'nın 2 GB'lıkları. Mimari adı ayıramaz: gcn-5 hem Vega 3 hem Vega 64 demek. */
+const ZAYIF_AD = /radeon ?(\(tm\))?( (rx )?vega)?( (r\d|\d+))? graphics|radeon ?(\(tm\))? (hd \d{4}|5[2-5][05]x?|6[123][05])\b|\b(610|660|740|760|840|860)m\b|\brx ?(5[45]0x?|6[34]0)\b|\br[57] (m\d{3}|2\d0)\b|\bradeon pro (4[56][05]|5[56][05]x?)\b|vangogh|custom gpu 04|\bgt 10[13]0\b|\bgtx 1050\b(?! ti)|\bmx ?\d{3}\b|\bquadro p[4-6]\d0\b/i;
+/** Chrome WebGPU'da kartın adını boş bırakır, Firefox satıcısını da; WebGL söyler (ilk kez ~0,2 sn). Yalnız mimarisi hem güçlü hem zayıf kart olabilene sorulur; okunamazsa ''. */
+export function kartAdi(vendor: string, mimari: string): string {
+  if (vendor && !/^(amd (gcn|rdna-[23])|nvidia pascal)/i.test(`${vendor} ${mimari}`)) return '';
+  try { const g = new OffscreenCanvas(1, 1).getContext('webgl'); if (!g) return ''; const ad = g.getParameter(g.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? g.RENDERER); g.getExtension('WEBGL_lose_context')?.loseContext(); return String(ad ?? ''); } catch { return ''; }
+}
+/** ZAYIF KART (usul açılış, usul.ts): hafif sürüm alan kartlar ile adından tanınan küçükler. Sürümün seçimine karışmaz: tam sürümü gören kart onu görmeyi sürdürür, yalnız açılışı yavaş yavaş yüklenir. */
+export function zayifMi(vendor: string, mimari: string, ad: string, enBuyukTampon: number): boolean {
+  if (/swiftshader|google/i.test(`${vendor} ${mimari} ${ad}`)) return false; return kartHafif(vendor, mimari, ad, enBuyukTampon) || ZAYIF_AD.test(ad) || (!vendor && /intel/i.test(ad) && !/arc\b.*\b[ab]\d{2,3}\b/i.test(ad)) /* satıcısını söylemeyen tarayıcı; Arc dışındaki Intel kartları tümleşik */;
+}
+export const kartZayif = (g: Gpu): boolean => { const i = g.d.adapterInfo, v = i?.vendor ?? '', m = i?.architecture ?? ''; return zayifMi(v, m, i?.description || kartAdi(v, m) || g.bilgi, g.d.limits.maxBufferSize); };
+
 /** Kurulumun boyları. */
 export interface Kip { hafif: boolean; /** UV ışık haritası, sekme, ana ışığın gölge karosu; dikiş haritaları [uv, uv/2, uv/4] */ uv: number; sekme: number; karo: number; dikis: [number, number, number]; /** iç çözünürlüğün üst sınırı, piksel */ enCok(en: number, boy: number, oran: number): number; /** başka yaşların saçından kalan pay (parça sayısı) */ genc: number }
 export const TAM: Kip = { hafif: false, uv: 1024, sekme: 512, karo: 1024, dikis: [1024, 512, 256], enCok: () => 2560 * 1440, genc: 1 };

@@ -17,7 +17,7 @@ export function deriIsi({ kafa, kisi, dilim, hafif }: DeriIs): DeriDilim { const
 export function deriTopla(is: (v: DeriIs) => Promise<DeriDilim>, { konum, uv, ucgen, asil, bolge, maske, nokta, egri }: Bas, kisi: Kisi, adet = 3, hafif = false): Promise<DeriDilim[]> {
   const kafa = { konum: konum.slice(), uv, ucgen, asil, bolge, maske, nokta, egri }; return Promise.all(Array.from({ length: adet }, (_, i) => is({ kafa, kisi, dilim: [i, adet], ...(hafif ? { hafif } : {}) })));
 }
-export function deriIscide(g: Gpu, kisi: Kisi, dilimler: Promise<DeriDilim[]>, kok?: Promise<Kokler>, /** yeni ince katman */ ince?: Secim['ince'], /** hafif kip: yarı boy, küçük karolarla pişer, yaş katmanı istenince */ hafif = false): Promise<DeriVeri> { const kur = deriBasla(g, kisi, BAS_MM, { kok, ince, ...(hafif ? { hafif, tembel: true, karo: 512 } : {}) }); return dilimler.then(kur); }
+export function deriIscide(g: Gpu, kisi: Kisi, dilimler: Promise<DeriDilim[]>, kok?: Promise<Kokler>, /** yeni ince katman */ ince?: Secim['ince'], /** hafif kip: yarı boy, küçük karolarla pişer, yaş katmanı istenince */ hafif = false, /** zayıf kart: ağır hesaplar bantlı */ bant = hafif): Promise<DeriVeri> { const kur = deriBasla(g, kisi, BAS_MM, { kok, ince, bant, ...(hafif ? { hafif, tembel: true, karo: 512 } : {}) }); return dilimler.then(kur); }
 
 /** basta.ts `uv3`ün aynısı (en yakın dış köşe; eşitlikte küçük numara), 165 bin köşeyi her soruda taramadan: 6 mm'lik kutular. */
 export function enYakin({ konum, uv, bolge }: Pick<Bas, 'konum' | 'uv' | 'bolge'>): (p: ArrayLike<number>) => [number, number] {

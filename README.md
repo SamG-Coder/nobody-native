@@ -48,6 +48,7 @@ On a touch screen one finger pulls. Two fingers that land together move the came
 | `?yas=24` | Start at that age, from 8 to 90 |
 | `?lang=en`, `tr`, `es` | Language |
 | `?hafif=1`, `0` | Force the lighter version on or off. It uses smaller maps and has no water and no sweat |
+| `?usul=0`, `1`, `2` | How carefully the page opens: `0` at full speed, `1` as on a weak computer, `2` as after an opening that was cut short |
 | `?alet=0` | No tools, only the man |
 | `?kayit=1` | For recordings: no ring at the cursor, and `H` hides the interface |
 
@@ -122,13 +123,13 @@ Start with [`src/sayfa/ana.ts`](src/sayfa/ana.ts), the page, then [`src/sayfa/sa
 | [`src/ses`](src/ses) | sound | Sound synthesis |
 | [`src/ortak`](src/ortak), [`src/sozlesme`](src/sozlesme) | shared, contract | WebGPU plumbing, shared types |
 
-A few words you will meet often: `kare` frame, `ciz` draw, `kur` build, `adim` step, `isik` light, `golge` shadow, `deri` skin, `yuz` face, `kas` muscle, `kapak` eyelid, `dudak` lip, `cene` jaw, `olcu` measure, `tablo` table, `isci` worker, `hafif` light (not heavy).
+A few words you will meet often: `kare` frame, `ciz` draw, `kur` build, `adim` step, `isik` light, `golge` shadow, `deri` skin, `yuz` face, `kas` muscle, `kapak` eyelid, `dudak` lip, `cene` jaw, `olcu` measure, `tablo` table, `isci` worker, `usul` gently, `hafif` light (not heavy).
 
 ## How it was made
 
 Nobody was directed by Ediz Ege Mercan. The code was written by Claude Opus 5.6 in Claude Code, on 23 to 27 December 2026, over many rounds of looking, touching and correcting. That includes the scripts that measured the portraits and wrote the tables.
 
-The source is 17,393 lines of code in 390 files, shaders included. Blank lines and lines that hold only a comment are not counted. `npm run count` counts them again, with [`tools/count-lines.mjs`](tools/count-lines.mjs). Many of the lines are long.
+The source is 17,471 lines of code in 392 files, shaders included. Blank lines and lines that hold only a comment are not counted. `npm run count` counts them again, with [`tools/count-lines.mjs`](tools/count-lines.mjs). Many of the lines are long.
 
 ## Browser and hardware
 
@@ -136,7 +137,9 @@ You need WebGPU, with 9 storage buffers per shader stage, and `Float16Array` (Ch
 
 He needs a dedicated graphics card. He runs smoothly on a desktop RTX 4060 Ti, and on an RTX 2060 and an RX 580. High-end phones get the lighter version, and run it slowly. The first visit takes about half a minute on the RTX 4060 Ti, because he is computed on your own machine.
 
-This is heavy work for a computer. If a laptop struggles, plug it in, let the browser use the fast graphics card, or try `?hafif=1`.
+Opening the page is the heaviest part: for half a minute it uses the processor, the graphics card and about 4 GB of memory. On a weaker computer (integrated graphics, 8 GB of memory or less, four threads, or running on battery) the page does fewer things at once and takes a little longer to open. If an opening is cut short, the next visit opens the same careful way, and after two in a row the page asks first. This has not been tested on a real weak computer yet, only on a fast one held back to eight threads.
+
+If a laptop struggles, plug it in and let the browser use the fast graphics card. `?hafif=1` lightens the picture once he is there, but hardly the opening.
 
 ## Credits
 
