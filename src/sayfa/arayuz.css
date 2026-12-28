@@ -14,6 +14,14 @@
 #ses { right: calc(env(safe-area-inset-right) + 10px); }
 #ses .dalga, #ses .cizik { transition: opacity 160ms ease; }
 #ses[aria-pressed="true"] .cizik, #ses[aria-pressed="false"] .dalga { opacity: 0; }
+/* Beklerken tek söz: sayının üstünde, ışıktan sonra ipucunun belireceği yerde. İlki (ad) sayfanın kendisiyle gelir. Yalnız opaklık; çıkış çabuk. */
+#soz { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 80px); transform: translateX(-50%); margin: 0; width: max-content; max-width: calc(100vw - 40px); text-align: center; text-wrap: balance; opacity: 0; transition: opacity 160ms ease; }
+#soz.var { opacity: .6; transition-duration: 280ms; }
+/* Ad: sitedeki çizgi logo (büyük harfi 18 px, çizgisi 1,2 px), alttaki yükleme çizgisinin ailesinden. İlk söz aynı yere, düzen oynamadan gelir. */
+#soz.ad.var { opacity: .85; }
+#soz.ad svg { display: block; width: 11.1em; max-width: 100%; /* dar yatık telefon */ height: auto; margin-bottom: .15em; }
+@media (orientation: landscape) and (max-height: 479.98px) and (min-width: 700px) { #soz { left: max(24px, env(safe-area-inset-left)); bottom: calc(env(safe-area-inset-bottom) + 24px); transform: none; max-width: calc(50vw - 206px - max(24px, env(safe-area-inset-left))); text-align: left; } } /* yatık telefon: omzun üstüne değil, çizginin soluna */
+@media (orientation: landscape) and (max-height: 479.98px) and (max-width: 699.98px) { #soz { left: max(24px, env(safe-area-inset-left)); bottom: calc(env(safe-area-inset-bottom) + 72px); transform: none; max-width: calc(50vw - 100px - max(24px, env(safe-area-inset-left))); text-align: left; } } /* çok küçük yatık telefon: çizginin yanında yer yok, solda üstünde; ortada adamın çenesine biniyordu */
 /* İpucu: bir kez, tek satır. Girerken ağır, çıkarken çabuk. */
 #ipucu { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 5.5vh); margin: 0; padding: 0 20px; box-sizing: border-box; width: max-content; max-width: 100vw; text-align: center; text-wrap: balance; letter-spacing: .01em; opacity: 0; transform: translate(-50%, 6px); transition: opacity 260ms var(--cik), transform 260ms var(--cik); text-shadow: 0 0 14px rgb(0 0 0 / .7); }
 #ipucu.acik { opacity: .86; transform: translate(-50%, 0); transition: opacity 900ms ease, transform 900ms var(--cik); }
@@ -30,13 +38,8 @@
 #yok button:active { transform: scale(.97); }
 @media (hover: hover) and (pointer: fine) { #yok button:hover { background: rgb(236 231 222 / .15); } }
 @media (prefers-reduced-motion: reduce) { #ipucu, #ipucu.acik, #yavas, #yavas.acik { transform: translate(-50%, 0); } .kose:active, #yok button:active { transform: none; } }
-/* ALET TEPSİSİ, sayfadaki akış (biçemin kendisi `src/alet/arayuz.css`): ilk sözden sonra kenardan yumuşakça gelir, düğmeler 50 ms arayla. Bir kez olur; sonraki hiçbir şeyi bekletmez. */
-#ui #alet { transition: opacity 450ms ease; }
-#alet .al { transition: opacity 280ms ease, transform 280ms var(--cik); }
-#alet:not(.acik) .al { opacity: 0; transform: translateX(6px); }
-#alet .al:nth-child(2) { transition-delay: 50ms; }
-#alet .al:nth-child(3) { transition-delay: 100ms; }
-#alet .al:nth-child(4) { transition-delay: 150ms; }
+/* ALET TEPSİSİ, sayfadaki akış (biçemin kendisi `src/alet/arayuz.css`): ışıkla birlikte kurulur ve o an çalışır; yalnız görüntüsü ana ışığın eğrisini izler (0,24 sn'de başlar, 0,87'de tam), yüzün önüne geçmesin. El erken uzanırsa hemen görünür (ana.ts). */
+#ui #alet { transition: opacity 600ms ease-in-out 240ms; }
 /* İlk gelişte adlar da görünür, sonra çekilir. */
 #alet .tanit .al span { opacity: .75; transform: none; }
 #alet .al span { transition: opacity 180ms ease, transform 180ms var(--cik); }
@@ -48,8 +51,8 @@
 /* Altta tek söz yeri: çekilen söz, gelenden çabuk; yavaş kart sözü aletinki bitene dek bekler. */
 #alet .alet-ipucu:not(.acik) { transition-duration: 120ms; }
 #yavas:not(.acik) .kose { pointer-events: none; }
-@media (max-width: 699.98px) { #alet:not(.acik) .al { transform: translateY(6px); } #ui:has(#alet) #yavas { bottom: calc(env(safe-area-inset-bottom) + 116px); } }
-@media (prefers-reduced-motion: reduce) { #alet:not(.acik) .al, #ui #yas:not(.acik) .topuz i { transform: none; } }
+@media (max-width: 699.98px) { #ui:has(#alet) #yavas { bottom: calc(env(safe-area-inset-bottom) + 116px); } }
+@media (prefers-reduced-motion: reduce) { #ui #alet { transition: opacity 200ms ease; } #soz, #soz.var { transition-duration: 1ms; } }
 @media (pointer: coarse) { #alet .al kbd { display: none; } } /* parmakta tuş yok */
 /* YAŞ KAYDIRICISI, öbür yaşlar hazırlanırken: bozuk değil, meşgul. Çizgi soluk ve boydan boya; üstünde biten adımların payı 58'den iki yana aydınlanır (gerçek adımlar, süre tahmini yok). Topuz küçük, yavaşça soluk alır; tutulur, sayıyı yazar. `kismi`: açıldı ama yalnız aydınlık aralık hazır, ötesi seçilirse yüz sınıra dek gider, gerisini hazır olunca yürür. */
 #yas .hazirlik { position: absolute; left: 0; right: 0; top: 33px; height: 1px; background: rgb(236 231 222 / .95); clip-path: inset(-1px 39% -1px 61%); opacity: 0; transition: clip-path 700ms var(--cik), opacity 400ms ease; pointer-events: none; }

@@ -6,6 +6,7 @@
  * Kipler: `kapali` 0 MB · `deri` damla + film (≤ 30 MB, ekran dokusu ve tane yok) · `tam` tane + ekran dokuları (≤ 115 MB). Su kalmayınca uyku: hiçbir geçiş yok.
  */
 import type { Gpu } from '../ortak/gpu.ts';
+import { kareAra } from '../ortak/kare_ara.ts';
 import { Cizim, Hesap, type Kaynaklar, SAAT } from '../cizici/boru.ts';
 import type { Ek } from '../cizici/cizici.ts';
 import TEMEL from '../cizici/temel.wgsl?raw';
@@ -237,7 +238,7 @@ export class Su {
 }
 /** Bölge ve kıl haritası (512², r: bölge/255, g: kıl sıklığı): köşe değerlerinden UV'ye. */
 /** Bölge haritasının pikselleri, baş başına bir kez (~0,5 sn işlemci). `derle` parça parça hazırlar: bardak ilk ele alınınca hesaplanıyor, yüz yarım saniye donuyordu. */ const BOLGE_N = 512, BOLGE = new WeakMap<Kafa, Uint8Array<ArrayBuffer>>();
-async function bolgeHazirla(K: Kafa): Promise<void> { if (BOLGE.has(K)) return; const y = bolgeYur(K); for (let t = performance.now(); !y.next().done; ) if (performance.now() - t > 8) { await new Promise((r) => setTimeout(r, 0)); t = performance.now(); } }
+async function bolgeHazirla(K: Kafa): Promise<void> { if (BOLGE.has(K)) return; const y = bolgeYur(K); for (let t = performance.now(); !y.next().done; ) if (performance.now() - t > 8) { await kareAra(); t = performance.now(); } }
 function* bolgeYur(K: Kafa): Generator<void, void> {
   const N = BOLGE_N, v = new Uint8Array(4 * N * N), { uv, ucgen: F } = K, m = Object.entries(K.maske).filter(([a]) => !/sakal|biyik/.test(a)).map((q) => q[1]), mS = Object.entries(K.maske).filter(([a]) => /sakal|biyik/.test(a)).map((q) => q[1]); v.fill(0);
   for (let i = 0; i < F.length; i += 3) { if (i % 768 === 0) yield; const q = [F[i], F[i + 1], F[i + 2]], [ax, ay, bx, by, cx, cy] = q.flatMap((t) => [uv[2 * t] * N - 0.5, uv[2 * t + 1] * N - 0.5]), d = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(d) < 1e-9) continue; const enC = (L: Float32Array[]) => q.map((t) => Math.min(1, Math.max(0, ...L.map((x) => x[t])))), kil = enC(m), sak = enC(mS);

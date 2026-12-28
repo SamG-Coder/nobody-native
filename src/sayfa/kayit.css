@@ -6,9 +6,12 @@
   #ui.kayit #yas.acik { opacity: .92; }
   #ui.kayit #yas.acik:is(.tut, :hover, :focus-visible) { opacity: 1; }
   #ui.kayit #yas .yol { top: 58px; height: 2px; background: rgb(236 231 222 / .7); }
+  #ui.kayit #yas .dolan { top: 58px; height: 2px; }
+  #ui.kayit #yas.yukle .yol { background: rgb(236 231 222 / .2); }
   #ui.kayit #yas .cent { top: 52px; width: 2px; height: 14px; margin-left: -1px; background: rgb(236 231 222 / .8); }
   #ui.kayit #yas .topuz i { left: -11px; top: 48px; width: 22px; height: 22px; box-shadow: 0 0 0 6px rgb(5 5 6 / .55); }
   #ui.kayit #yas .topuz b { left: -50px; width: 100px; top: 0; font-size: 30px; line-height: 36px; font-weight: 600; }
+  #ui.kayit #soz { bottom: 130px; font-size: 22px; }
   #ui.kayit .tepsi { gap: 6px; }
   #ui.kayit .al { width: 74px; height: 74px; }
   #ui.kayit .al svg { opacity: .8; }

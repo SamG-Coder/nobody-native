@@ -3,6 +3,7 @@
  * akı payı = bölge × log-normal (σ 0,6) × 6 mm'lik gürültü (0,3–3), kuru adalar 0; gecikme, eşik (kaçıncı ısıda uyanır), filme giden pay. Yer yaşla değişmez.
  * Kayıt 2×u32:  x: teksel x 10, y 10, teksel içi yer 6+6 bit ·  y: akı payı 10 (2^(v/64−10), 0 = kuru), gecikme 8 (0,1 sn), film payı 3 (/7; 0 = öncü bez), tohum 4, çocuk 1, yaka 1, eşik 5 (/32)
  */
+import { kareAra } from '../../ortak/kare_ara.ts';
 import { BOLGELER, type Bolge, type Kafa } from '../../sozlesme/kafa.ts';
 
 export const TN = 1024, PN = 256, ENCOK = 65536, BN = 128;
@@ -72,4 +73,4 @@ export function* listeAdim(H: TerHarita, ham: Uint32Array): Generator<void, Uint
 const bitir = <T>(a: Generator<void, T, void>): T => { let r = a.next(); while (!r.done) r = a.next(); return r.value; };
 export const terHarita = (K: Kafa, yer: Float32Array): TerHarita => bitir(terHaritaAdim(K, yer)), listeYap = (H: TerHarita, ham: Uint32Array): Uint32Array<ArrayBuffer> => bitir(listeAdim(H, ham));
 /** Canlı yüzü durdurmadan: 4 ms'de bir kareye yer açar. */
-export async function canli<T>(a: Generator<void, T, void>): Promise<T> { let t = performance.now(); for (;;) { const r = a.next(); if (r.done) return r.value; if (performance.now() - t > 4) { await new Promise((ok) => setTimeout(ok, 0)); t = performance.now(); } } }
+export async function canli<T>(a: Generator<void, T, void>): Promise<T> { let t = performance.now(); for (;;) { const r = a.next(); if (r.done) return r.value; if (performance.now() - t > 4) { await kareAra(); t = performance.now(); } } }

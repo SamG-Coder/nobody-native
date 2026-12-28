@@ -164,7 +164,7 @@ fn fenerIc(P: vec3f, n: vec3f, V: vec3f, m: Yuzey) -> vec3f {
 }
 @bag var<uniform> agG: vec4f; // x: deneme, tek kanal (1 renk, 2 normal, 3 örtme, 4 görünürlük, 5 parlaklık, 6 tür ve diş no); y: görünümlerin 1/y'si örneklenir
 struct Cik { @location(0) renk: vec4f, @location(1) har: vec2f }
-@fragment fn fs(v: Ara) -> Cik { return boya(v); }
+/** Tam ve yarım boy aynı hattan: yarım boyda (hazir.wgsl aynı `yariBoy` ile ya onu ya tam boyu çizdirir) alfa yüzeyin kimliğini taşır. */ @fragment fn fs(v: Ara) -> Cik { let r = boya(v); return Cik(vec4f(r.renk.rgb, select(1.0, kimlik(v), yariBoy())), r.har); }
 var<private> gPar: vec3f;
 fn dip(v: Ara) -> vec3f { return dipP(v.p); } fn kor(v: Ara) -> vec3f { return korP(v.p); }
 /** 58, kahkaha: üst dişin görünen boyu 6,8 mm'den kısaldıkça 0 → 0,9 (esnemede 0). */ fn kisa58() -> f32 { return gulBoy() * (1.0 - losDis()) * (1.0 - agY.b.x - agY.b.y - agY.b.z) * smoothstep(0.030, 0.022, agV.Z.w) * clamp(6.8 / max(ustBoy(), 1.0) - 1.0, 0.0, 0.9); }
@@ -264,4 +264,3 @@ fn koseSon(c0: vec3f, v: Ara) -> vec3f {
 }
 // BUYUT_SON
 /** Yüzeyin kimliği: diş no + 1 ya da 40 + tür. */ fn kimlik(v: Ara) -> f32 { return select(40.0 + v.t.x, floor(v.e.z + 1.5), v.t.x < 0.5); }
-@fragment fn fsYari(v: Ara) -> @location(0) vec4f { return vec4f(boya(v).renk.rgb, kimlik(v)); }

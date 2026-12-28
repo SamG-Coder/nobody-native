@@ -10,6 +10,7 @@
  * buradaki kirpik listesi yalnız gözdeki gölge ve yansıma içindir.
  */
 import type { Gpu } from '../ortak/gpu.ts';
+import { kareAra } from '../ortak/kare_ara.ts';
 import { Hesap, SAAT, type Kaynaklar } from '../cizici/boru.ts';
 import type { Ek } from '../cizici/cizici.ts';
 import GOLGE from '../cizici/golge.wgsl?raw';
@@ -42,14 +43,14 @@ export interface GozEk extends Ek {
 /** Çizicinin varsayılan kamerası (studyo.ts `kamera()`), varsayılan baş duruşuyla (5° aşağı, 7° sağına) baş uzayında. */
 export function kameraBasta(kam: V3 = [-0.004, 0.004, 1.53], poz: [number, number] = [5, -7]): V3 { const [x, y] = poz.map((v) => (v * Math.PI) / 180), [cx, sx, cy, sy] = [Math.cos(x), Math.sin(x), Math.cos(y), Math.sin(y)], M = [[cy, -sy * sx, sy * cx], [0, cx, sx], [-sy, -cy * sx, cy * cx]]; return [0, 1, 2].map((j) => M[0][j] * kam[0] + M[1][j] * kam[1] + M[2][j] * kam[2]) as V3; }
 
-/** Gözün hatları ve dokuları başı beklemez: sayfa açılışın en başında çağırır. */ export const gozOnden = (g: Gpu, kisi: Kisi, harita?: Harita | Promise<Harita>, /** ilk görüntü çabuk derlenen hatlarla */ ilk = false): Promise<Goz> => Goz.kur(g, kisi, { ters: true, harita, ilk });
+/** Gözün hatları ve dokuları başı beklemez: sayfa açılışın en başında çağırır. */ export const gozOnden = (g: Gpu, kisi: Kisi, harita?: Harita | Promise<Harita>, /** ilk görüntü çabuk derlenen hatlarla */ ilk = false, /** çizim hatları beklenmez (`Goz.hatlar`) */ hatSonra = false): Promise<Goz> => Goz.kur(g, kisi, { ters: true, harita, ilk, hatSonra });
 export async function gozEki(g: Gpu, kafa: Kafa, kisi: Kisi, TEMEL: string, ilk: GozDurumu = {}, harita?: Harita | Promise<Harita>, /** kapak kayıtları işçiden (kapak_oynat.ts `kurguAl`); verilmezse burada kurulur (3,8 sn) */ kurgu?: Parameters<typeof KapakKart.kur>[3], /** baş hesaplanırken kurulmaya başlamış göz (`gozOnden`) */ onden?: Promise<Goz>): Promise<GozEk> {
   const kapakB = gozKisi(kisi).kapak; if (kapakB) kivrimla(kafa, kapakB); // kişinin kapak kıvrımı, dinlenme ağına
-  const yapi = /struct GzIsik[^;]*;[^\n]*\nstruct GzVeri \{[\s\S]*?\n\};/.exec(GOZW)![0], dinlenme = kafa.konum.slice(), konum = kafa.konum, [goz, hazir, kart] = await Promise.all([onden ?? gozOnden(g, kisi, harita), Hesap.kur(g, 'gozHazir', TEMEL + GOLGE + yapi + '\n' + HAZIR, { DOLGU_YANSI: 0.12 }), KapakKart.kur(g, kafa, dinlenme, kurgu)]);
+  const yapi = /struct GzIsik[^;]*;[^\n]*\nstruct GzVeri \{[\s\S]*?\n\};/.exec(GOZW)![0], dinlenme = kafa.konum.slice(), konum = kafa.konum, [goz, hazir, kart] = await Promise.all([onden ?? gozOnden(g, kisi, harita), Hesap.kur(g, 'gozHazir', TEMEL + GOLGE + yapi + '\n' + HAZIR, { DOLGU_YANSI: 0.12 }), KapakKart.kur(g, kafa, dinlenme, kurgu)]); await kareAra(); /* gerisi ~0,25 sn işlemci: üç parça, aralarında kare */
   // Çevre derisinin UV'si: dinlenmede şu yuva noktalarına en yakın dış deri köşeleri.
   const uvBul = (yan: 'L' | 'R', p: V3): [number, number] => { const m = kafa.goz[yan].merkez, s = yan === 'L' ? 1 : -1; let en = 1e9, v = 0; for (let i = 0; i < kafa.asil.length; i++) { const d = Math.hypot((dinlenme[3 * i] - m[0]) * 1000 * s - p[0], (dinlenme[3 * i + 1] - m[1]) * 1000 - p[1], (dinlenme[3 * i + 2] - m[2]) * 1000 - p[2]); if (d < en) { en = d; v = i; } } return [kafa.uv[2 * v], kafa.uv[2 * v + 1]]; };
   const K = Object.fromEntries(YANLAR.map((yan) => [yan, { ek: g.duzgun(new Float32Array([...kafa.goz[yan].merkez, 0, ...uvBul(yan, [0, 11, 18]), ...uvBul(yan, [2, -20, 14]), ...uvBul(yan, [-20, -3, 17]), ...uvBul(yan, [1, -10, 13])])), once: g.tampon(64) }])) as Record<'L' | 'R', { ek: GPUBuffer; once: GPUBuffer }>;
-  const gy = { L: goz.veri('L'), R: goz.veri('R') }; for (const y of YANLAR) goz.agBagla(y, kart.ag[y]);
+  await kareAra(); const gy = { L: goz.veri('L'), R: goz.veri('R') }; for (const y of YANLAR) goz.agBagla(y, kart.ag[y]);
   let kafa0: Kafa = { ...kafa, konum: dinlenme }, sonDon: Record<Yan, Don> | null = null, sonRp = 0, simdi: Record<Yan, KapakHal>, islak0 = NaN, yasi = kisi.yas, durum: 'yeni' | 'eski' | 'dur' = 'yeni', kapakli = false, ekim = false; const v = { L: new Float32Array(36), R: new Float32Array(36) }; // kurgu özgün ağdan
   // Kirpik perdesinin yükseklik eğrisi kapak açıklığına göre tablodan (karede kirpik kurulmaz); ıslanınca yeniden.
   const UST = [-3, 0, 3, 6, 9.3], ALT = [-3.5, -1.5, 0.5, 2.5], duz = gozDon(0, 0), T = { L: [[], []] as number[][][], R: [[], []] as number[][][] }, tabloda = (A: number[][], X: number[], x: number): number[] => { let i = 0; while (i < X.length - 2 && X[i + 1] < x) i++; const f = kis((x - X[i]) / (X[i + 1] - X[i])); return A[i].map((q, j) => q + (A[i + 1][j] - q) * f); };
@@ -81,5 +82,5 @@ export async function gozEki(g: Gpu, kafa: Kafa, kisi: Kisi, TEMEL: string, ilk:
       const p = e.beginRenderPass({ label: 'goz', ...SAAT.yer('goz'), colorAttachments: [h.renk, h.hareket].map((view) => ({ view, loadOp: 'load', storeOp: 'store' })), depthStencilAttachment: { view: h.derinlik, depthLoadOp: 'load', depthStoreOp: 'store' } }); for (const yan of YANLAR) goz.ciz(p, yan); for (const yan of YANLAR) goz.cizSivi(p, yan); p.end();
     },
   };
-  ekim = true; const k = ek.duruma(ilk); kaymaUygula(konum, k); ekim = false; ek.duruma(ilk); sonGoz = ek; return ek; // işlemcideki kopya kıl ekimi için: göz başına dinlenme payı yok (kil_is.ts ile aynı)
+  await kareAra(); ekim = true; const k = ek.duruma(ilk); kaymaUygula(konum, k); ekim = false; ek.duruma(ilk); sonGoz = ek; return ek; // işlemcideki kopya kıl ekimi için: göz başına dinlenme payı yok (kil_is.ts ile aynı)
 }

@@ -6,20 +6,13 @@
 @media (hover: hover) and (pointer: fine) { #yas.acik:hover { opacity: 1; } }
 #yas .yol { position: absolute; left: 0; right: 0; top: 33px; height: 1px; background: rgb(236 231 222 / .42); transform-origin: var(--yer, 61%) 50%; transform: scaleX(.03); }
 #yas.acik .yol { transform: none; transition: transform 600ms var(--cik); }
-/* YÜKLEME: aynı çizgi soldan sağa dolar, ucunda topuzun küçüğü, üstünde yüzde, altında tek söz. Dolunca çizgi sönüp kaydırıcınınki olur, topuz büyüyerek yaşına kayar. */
+/* YÜKLEME: aynı çizgi soldan sağa dolar, ucunda topuzun küçüğü, üstünde yüzde. Dolunca çizgi sönüp kaydırıcınınki olur, topuz büyüyerek yaşına kayar. İlk görüntüsü index.html `#on` ile aynı piksellerdir. */
 #yas .dolan { position: absolute; left: 0; right: 0; top: 33px; height: 1px; background: #ece7de; transform: scaleX(0); transform-origin: 0 50%; opacity: 0; transition: opacity 500ms ease; }
-#yas.yukle { opacity: .88; transition: opacity 900ms ease; }
+#yas.yukle { opacity: .88; transition: none; }
 #yas.yukle .yol { transform: none; transition: none; background: rgb(236 231 222 / .2); }
 #yas.yukle .dolan { opacity: 1; transition: none; }
 #yas.yukle:not(.acik) .topuz i { transform: scale(.42); }
-#yas .ne { position: absolute; left: 50%; top: 42px; width: max-content; max-width: calc(100vw - 40px); transform: translateX(-50%); font-size: 13px; line-height: 18px; letter-spacing: .01em; white-space: nowrap; opacity: 0; transition: opacity 160ms ease; }
 #yas.doldu { pointer-events: auto; } /* dolarken basan beklemez: kaydırıcı hemen açılır */
-#yas.yukle:not(.doldu) .ne.var { opacity: .7; transition-duration: 280ms; }
-/* İlk ziyaret: ad çizginin başında, söz sonunda durur (ad değişince söz kıpırdamaz). Dar ekranda söz yüzdenin üstüne çıkar. */
-#yas .bil { position: absolute; right: 0; top: 42px; font-size: 13px; line-height: 18px; letter-spacing: .01em; white-space: nowrap; opacity: 0; transition: opacity 160ms ease; }
-#yas.yukle:not(.doldu) .bil.var { opacity: .5; transition: opacity 900ms ease 500ms; }
-@media (min-width: 521px) { #yas .bil { right: -20px; } #yas.ilk .ne { left: -20px; transform: none; } }
-@media (max-width: 520px) { #yas .bil { right: auto; left: 50%; top: -22px; transform: translateX(-50%); } }
 #yas .cent { position: absolute; top: 30px; width: 1px; height: 7px; margin-left: -.5px; background: rgb(236 231 222 / .5); opacity: 0; transition: opacity 320ms ease 180ms; }
 #yas.acik .cent { opacity: 1; }
 #yas .topuz { position: absolute; left: 0; top: 0; width: 0; height: 100%; will-change: transform; }
@@ -27,8 +20,13 @@
 #yas:not(.acik) .topuz i { transform: scale(.5); }
 #yas.acik:not(.tut) .topuz i { transition-duration: 260ms; }
 #yas.tut .topuz i { transform: scale(1.25); }
-#yas .topuz b { position: absolute; left: -24px; width: 48px; top: 2px; text-align: center; font: 500 13px/18px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums; letter-spacing: .02em; text-shadow: 0 0 10px rgb(0 0 0 / .8); }
+#yas .topuz b { position: absolute; left: -24px; width: 48px; top: 2px; text-align: center; font: 500 13px/18px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums; letter-spacing: .02em; text-shadow: 0 0 10px rgb(0 0 0 / .8); transition: opacity 160ms ease; }
+/* Sayı: kareler akana dek (`bekler`) ve topuz yaşına kayarken (`yolda`) görünmez; el değince hemen. */
+#yas.yukle .topuz b { transition-duration: 240ms; }
+#yas.bekler .topuz b { opacity: 0; }
+#yas.yolda .topuz b { opacity: 0; transition-duration: 100ms; }
+#yas.tut .topuz b { transition: none; }
 #yas:focus-visible .topuz i { box-shadow: 0 0 0 4px rgb(5 5 6 / .55), 0 0 0 5.5px #ece7de; }
 /* İpucu kaydırıcının üstünde durur. */
 #ui:has(#yas) #ipucu { bottom: calc(env(safe-area-inset-bottom) + 80px); }
-@media (prefers-reduced-motion: reduce) { #yas.tut .topuz i, #yas .yol { transform: none; transition: none; } #yas .dolan, #yas .ne { transition-duration: 1ms; } }
+@media (prefers-reduced-motion: reduce) { #yas.tut .topuz i, #yas .yol { transform: none; transition: none; } #yas .dolan, #yas .topuz b, #yas .topuz i { transition-duration: 1ms !important; } }

@@ -3,7 +3,7 @@
  * gönderimde Windows kartı sıfırlar. Büyük işi satır / dilim olarak böl, her parçada `await g.bitti()`.
  */
 import { ARKA } from './arka.ts';
-import { HATSIRA } from './hatsira.ts';
+import { HATSIRA, OKUMA } from './hatsira.ts';
 export type Bag = GPUBindingResource | GPUBuffer | GPUTexture;
 const kaynak = (b: Bag): GPUBindingResource => (b instanceof GPUBuffer ? { buffer: b } : b instanceof GPUTexture ? b.createView() : b);
 
@@ -15,7 +15,7 @@ export class Gpu {
   private hata: string | null = null;
   private constructor(readonly d: GPUDevice, readonly bilgi: string) {
     d.addEventListener('uncapturederror', (e) => { this.hata ??= (e as GPUUncapturedErrorEvent).error.message; });
-    /* derleme sayacı ve sırası: bütün hatlar buradan geçer */ const D = d as unknown as Record<string, (q: { vertex?: { module: object }; compute?: { module: object } }) => Promise<unknown>>, BOY = new WeakMap<object, [boy: number, ad: string]>(), M = d.createShaderModule?.bind(d); if (M) d.createShaderModule = (q) => { const m = M(q); BOY.set(m, [q.code.length, q.label ?? '']); return m; }; for (const ad of ['createRenderPipelineAsync', 'createComputePipelineAsync']) { const f = D[ad]?.bind(d); if (f) D[ad] = (q) => { const [boy, modul] = BOY.get((q.compute ?? q.vertex)?.module ?? q) ?? [0, '']; return ARKA.derle(HATSIRA.iste(boy, () => f(q), modul)); }; }
+    /* derleme sayacı ve sırası: bütün hatlar buradan geçer */ const D = d as unknown as Record<string, (q: { label?: string; vertex?: { module: object }; compute?: { module: object } }) => Promise<unknown>>, BOY = new WeakMap<object, [boy: number, ad: string]>(), M = d.createShaderModule?.bind(d); if (M) d.createShaderModule = (q) => { const m = M(q); BOY.set(m, [(q as { boy?: number }).boy /* budanmış metin: ağırlığı eskisi */ ?? q.code.length, q.label ?? '']); return m; }; for (const ad of ['createRenderPipelineAsync', 'createComputePipelineAsync']) { const f = D[ad]?.bind(d); if (f) D[ad] = (q) => { const [boy, modul] = BOY.get((q.compute ?? q.vertex)?.module ?? q) ?? [0, '']; return ARKA.derle(HATSIRA.iste(boy, () => f(q), modul, q.label)); }; }
     void d.lost.then((e) => { if (e.reason !== 'destroyed') this.hata = `CİHAZ KAYBI: ${e.message}`; });
   }
   static async ac(): Promise<Gpu> {
@@ -32,7 +32,7 @@ export class Gpu {
 
   /** Derleme hatasını satırıyla birlikte fırlatır. */
   async modul(kod: string, ad = 'wgsl'): Promise<GPUShaderModule> {
-    /* hata burada satırıyla fırlatılır; kapsam olmazsa `hata`ya da yazılır, seçmeli bir parçanın reddi sonraki `bitti`de bütün yüzü düşürürdü */ this.d.pushErrorScope('validation'); const m = this.d.createShaderModule({ code: kod, label: ad }); void this.d.popErrorScope().catch(() => null); const h = (await m.getCompilationInfo()).messages.filter((x) => x.type === 'error');
+    /* hata burada satırıyla fırlatılır; kapsam olmazsa `hata`ya da yazılır, seçmeli bir parçanın reddi sonraki `bitti`de bütün yüzü düşürürdü */ await OKUMA.okut(kod.length, ad); this.d.pushErrorScope('validation'); const m = this.d.createShaderModule({ code: kod, label: ad }); void this.d.popErrorScope().catch(() => null); const h = (await m.getCompilationInfo()).messages.filter((x) => x.type === 'error');
     if (h.length) { const s = kod.split('\n'); throw new Error(`${ad}:\n${h.slice(0, 8).map((x) => `  ${x.lineNum}:${x.linePos} ${x.message}\n    ${(s[x.lineNum - 1] ?? '').trim().slice(0, 200)}`).join('\n')}`); }
     return m;
   }

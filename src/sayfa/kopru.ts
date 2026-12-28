@@ -6,7 +6,8 @@
  */
 import type { Agac } from '../cizici/agac.ts';
 import { type Kaynaklar, SAAT } from '../cizici/boru.ts';
-import { type Ayar, Cizici, type Ek, type KareBilgi } from '../cizici/cizici.ts';
+import type { AletMetin } from '../alet/tur.ts';
+import { type Ayar, Cizici, type Ek, type KareBilgi, onMetinIs } from '../cizici/cizici.ts';
 import { deriKod } from '../doku/deri.ts';
 import { TISORT } from '../giysi/kalip.ts';
 import { satirlar, vekilKur } from '../giysi/yuzey.ts';
@@ -21,6 +22,8 @@ import type { Kisi } from '../sozlesme/kisi.ts';
 type M3 = number[][];
 interface Ic { kirli: boolean; konumDis: GPUBuffer | null; kafa: Kafa; bas: M3; duzey: number[]; durusSon: string; gecis: Ek[]; kaynaklar(k: Kisi): Promise<void>; borular(): Promise<void>; uvCiz(e: GPUCommandEncoder, boru: string, h0: string, h1: string): void; isikla(e: GPUCommandEncoder, uv?: boolean, ince?: boolean): void; bitir(e: GPUCommandEncoder, gir: Bag): void; sahneDuz: GPUBuffer; /** göz küresinin dizin sayısı */ ng: number; /** gölge ve ışın için iki göz küresi (sol, sağ), m */ kureCpu: Float32Array }
 /** Baş ağının köşesi: borular derlenirken ister, ağ daha gelmemiştir. */ const KOSE = 165855; /** Kumaş vekilinin köşesi. */ export const KUMAS_KOSE = vekilKur(satirlar(TISORT)).no.length;
+
+/** Bu çizicinin iki ağır metni, kurulmadan önce hesap işçisine verilecek hâlde. */ export const cizenMetin = (m: AletMetin): ReturnType<typeof onMetinIs> => onMetinIs(m, deriKod(1));
 
 export class Cizen {
   readonly z: Cizici; private readonly ic: Ic; private boru: Promise<void>;

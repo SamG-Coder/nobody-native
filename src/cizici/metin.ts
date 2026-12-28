@@ -23,7 +23,7 @@ export function sabitCevir(k: string, { yer, boy }: SabitYer): string {
 export function yasSabit(kod: string, q: YasSinif, uzak = false, ek: Record<string, number> = {}): string { if (uzak) kod = kod.replace('var<private> uzakta = 0.0;', 'const uzakta = 1.0;').replace('uzakta = uzakPayi(yr); ', ''); if (q) kod = buda(kod, { ...BILINEN[q], ...(uzak && q === '58' ? { 'kb_.kis': 0 /* kubbe uzakta okunmaz */ } : {}), ...ek }); if (q) kod = kod.replaceAll('dA.agr', AGR[q]); return q === '58' ? kod.replaceAll('dA.yas.x', '0.0') : kod; }
 
 /** Bir hattın metin işi: yaş sınıfına sabitle ve buda (`yasSabit`), girişlerin ulaşmadığını at (`erisilen`), büyük tabloları tampona çevir (`sabitCevir`). */
-export interface MetinIs extends SabitYer { kod: string; q: YasSinif; uzak: boolean; ek?: Record<string, number>; giris: string[]; /** çıktıya gitmeyen hesap da atılsın (`sade`): deriyi yalnız rengi için okuyan UV haritaları */ sade?: boolean }
+export interface MetinIs extends SabitYer { kod: string; q: YasSinif; uzak: boolean; ek?: Record<string, number>; giris: string[]; /** çıktıya gitmeyen hesap da atılsın (`sade`): deriyi yalnız rengi için okuyan UV haritaları */ sade?: boolean; /** ardına dört parçası da eklensin (kisalt.ts `uvMetni`) */ bol?: boolean }
 const kis = (k: string, v: MetinIs): string => (v.sade ? sade(k, v.giris, v.ek) : erisilen(k, v.giris));
 export const metinYap = (v: MetinIs): string => sabitCevir(kis(yasSabit(v.kod, v.q, v.uzak, v.ek), v), v);
 /** Aynısı çizen işçide: üç adım, aralarında `nefes` (kare çizilebilsin). */

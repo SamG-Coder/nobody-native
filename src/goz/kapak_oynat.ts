@@ -62,13 +62,21 @@ const KURGU = new WeakMap<Float32Array, Record<Yan, Kurgu>>();
 export const kurguEs = (K: Kafa, ana: Record<Yan, Kurgu>, yas = 24): Record<Yan, Kurgu> => ({ L: kurgu(K, 'L', ana.L, yas), R: kurgu(K, 'R', ana.R, yas) });
 /** Kartın kapak tabloları: çizim köşesi başına kayıt (24. sayısı 0; köşe numarası `no`da), iki gözün kenar tablosu. */
 export interface KapakTablo { kay: Float32Array<ArrayBuffer>; kenar: Float32Array<ArrayBuffer>; no: Uint32Array<ArrayBuffer> }
-export function kapakTablo(K: Record<Yan, Kurgu>): KapakTablo {
-  const nk = YANLAR.reduce((t, y) => t + K[y].kopya.length, 0), kay = new Float32Array(KAYIT * nk), no = new Uint32Array(nk), kenar = new Float32Array(2 * K.L.tablo.length); let o = 0; /* iki gözün dörder satırı, arkasında ikisinin kapanma yayı */
-  YANLAR.forEach((y, s) => { const q = K[y]; kenar.set(q.tablo.subarray(0, YAYT), s * YAYT); kenar.set(q.tablo.subarray(YAYT), 2 * YAYT + 4 * SUTUN * s); for (let i = 0; i < q.kopya.length; i++, o++) { const b = KAYIT * q.kopyaBas[i]; kay.set(q.on.subarray(b, b + KAYIT), KAYIT * o); no[o] = q.kopya[i]; } }); return { kay, kenar, no };
+export const kapakTablo = (K: Record<Yan, Kurgu>): KapakTablo => kapakBirles({ L: kapakYari(K.L), R: kapakYari(K.R) });
+/** Tek gözün tablosu; `ana` verilirse ondan farkı (yaşın kaydı, `no` 0). Yaş işleri göz göz ayrı işçide kurulur, iki yarıyı `kapakBirles` birleştirir. */
+export function kapakYari(q: Kurgu, ana?: Kurgu): KapakTablo {
+  const nk = q.kopya.length, kay = new Float32Array(KAYIT * nk), kenar = Float32Array.from(q.tablo), no = ana ? new Uint32Array(nk) : Uint32Array.from(q.kopya); for (let i = 0; i < nk; i++) { const b = KAYIT * q.kopyaBas[i]; kay.set(q.on.subarray(b, b + KAYIT), KAYIT * i); }
+  if (ana) { const o = kapakYari(ana); if (o.kay.length !== kay.length) throw new Error('kapak kaydı: köşe seçimi ayrı'); for (let i = 0; i < kay.length; i++) kay[i] -= o.kay[i]; for (let i = 0; i < kenar.length; i++) kenar[i] -= o.kenar[i]; } return { kay, kenar, no };
+}
+/** Kenar tablosunda iki gözün dörder satırı, arkasında ikisinin kapanma yayı. */
+export function kapakBirles(Y: Record<Yan, KapakTablo>): KapakTablo {
+  const nk = Y.L.no.length + Y.R.no.length, kay = new Float32Array(KAYIT * nk), no = new Uint32Array(nk), kenar = new Float32Array(2 * Y.L.kenar.length); let o = 0;
+  YANLAR.forEach((y, s) => { const q = Y[y]; kenar.set(q.kenar.subarray(0, YAYT), s * YAYT); kenar.set(q.kenar.subarray(YAYT), 2 * YAYT + 4 * SUTUN * s); kay.set(q.kay, KAYIT * o); no.set(q.no, o); o += q.no.length; }); return { kay, kenar, no };
 }
 /** Kafanın (o yaşın / kişinin) kapak kayıtları; `konum` dizisi başına bir kez. */
 export function kurguAl(K: Kafa): Record<Yan, Kurgu> { let k = KURGU.get(K.konum); if (!k) KURGU.set(K.konum, k = { L: kurgu(K, 'L'), R: kurgu(K, 'R') }); return k; }
 /** Tek gözün kayıtları: iki göz birbirinden bağımsızdır, sayfa ikisini iki işçide aynı anda kurar. */ export const kurguTek = (K: Kafa, yan: Yan): Kurgu => kurgu(K, yan);
+/** Tek gözün başka yaştaki kaydı, 58'in hazır kaydıyla (`ana`): ağın göz çevresi ve deri üstündeki yer yine 58'den ölçülür, `kurguEs` ile bit bit aynı. */ export const kurguBiri = (K58: Kafa, Ky: Kafa, yan: Yan, ana: Kurgu, yas: number): Kurgu => { zemin(K58, yan); return kurgu({ ...Ky, ucgen: K58.ucgen }, yan, ana, yas); };
 /** Hesap işçisinde kurulmuş kayıtlar (sayfa): bu `konum` için `kurguAl` artık onları verir. */ export const kurguVer = (konum: Float32Array, k: Record<Yan, Kurgu>): void => { KURGU.set(konum, k); };
 /** Kapağın o sütunda ne kadar oynayabildiği, 0–1: köşede 0. */ const agirlik = (ac: number): number => Math.min(Math.sqrt(kis(ac / 0.62)), 4.5 * ac);
 /** Yumuşak max(0, x). */ const arti = (x: number, h: number): number => (x <= -h ? 0 : x >= h ? x : (x + h) ** 2 / (4 * h));

@@ -5,7 +5,7 @@
  *   D ışık : `deriFs`in kalanı (`ana` geçişinin kendisi)
  * İkinci kopya yok: parçalar son metinden (metinYap çıktısı) dilimlenir. Dilim: istenen değişkenlere giden deyimler kalır, gerisi düşer; ucuz ara sayılar (ayak izi, kapağın yeri, yaşın yüzeyi) dokuya yazılmaz, her parçada yeniden hesaplanır. Aranan satırlar tam bir kez bulunmalı; bulunmazsa atar, sayfa tek hatla açılır.
  * Yalnız metin işi: hesap işçisinde koşabilir. İşaretler kod satırıdır (yayın yapısı WGSL yorumlarını atar). */
-import { erisilen } from './buda.ts';
+import { erisilen } from './buda.ts'; import { sabitCevir, type SabitYer, yasSabit } from './metin.ts';
 
 const kapa = (s: string, i: number): number => { const a = s[i], b = a === '(' ? ')' : a === '{' ? '}' : ']'; let d = 0; for (; i < s.length; i++) { if (s[i] === a) d++; else if (s[i] === b && !--d) return i; } throw new Error(`parçala: kapanmayan ayraç: ${s.slice(0, 60)}`); };
 interface Islev { govde: string; bas: number; son: number; imza: string }
@@ -95,4 +95,5 @@ export function parcala(kod: string, kip: ParcaKip = 'yarim', sinir: readonly Si
     if (sonra) koy(M.yaz({ deri: `${eski} ${govde} return o; }`, deriFs: `fn deriFs(v0: Fon) -> Cik { ${SON_YER} ${M.F.get('deriFs')!.govde} }`, fonVs: KOSE }, ek)); else { koy(M.yaz({ deri: `${imza} ${govde} return araYaz(o); }`, deriFs: giris(new Set([...c.g, ...c0.g])), fonVs: KOSE }, ek + cik(nD) + deYaz(`${al(`${h}2`)}.zw`))); o.hedef.push(H(nD)); } });
   return o;
 }
+/** Genel deri hattının kaynağından parçalarına (~0,25 sn): açılışta hesap işçisinde (`parca` işi), yoksa çizicide; sonuç harfi harfine aynı. */ export const parcaYap = ({ kod, yer, boy }: SabitYer & { kod: string }): Parcalar => parcala(sabitCevir(erisilen(yasSabit(kod, ''), ['fonVs', 'deriFs']), { yer, boy }));
 /** Aynı pikselde son yanıtı saklayan değişkenler: bilinmiyorsa okuyan yeniden hesaplar, taşınmaz. */ const ONBELLEK = ['yzAy', 'yzKr', 'yzOm', 'yzTp'];

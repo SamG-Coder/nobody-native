@@ -2,6 +2,7 @@
  * ISI HARITASI (UV 256², rgba8; 1 göz ≈ 1,6 mm). r: soğukta kızaran (burun ucu, kulak kenarı 1), g: soğukta solan (alın, boyun, ağız çevresi), b: sıcakta al basan (yanak, kulak 1), a: ter payı (alın, üst dudak, burun ucu 1; göz altı torbası 0,6; dudak ve kapak 0).
  * Tek tip leke olmasın diye sınırlar 12 ve 4 mm'lik gürültüyle kaydırılır, içleri alacalıdır; sıcakta sağ yanak soldan ~%40 az al basar. Gürültü derinin yerinde (mm) durur: yaş değişince leke kaymaz, yalnız alacanın gücü değişir (çocukta düz, 90'da belirgin).
  */
+import { kareAra } from '../../ortak/kare_ara.ts';
 import { BOLGELER, type Bolge, type Kafa } from '../../sozlesme/kafa.ts';
 import { cocukPay } from '../tur.ts';
 
@@ -58,4 +59,4 @@ export function* isiHaritaAdim(K: Kafa): Generator<void, IsiHarita, void> {
 }
 export const isiHarita = (K: Kafa): IsiHarita => { const a = isiHaritaAdim(K); let r = a.next(); while (!r.done) r = a.next(); return r.value; };
 /** Canlı yüzü durdurmadan: 4 ms'de bir kareye yer açar. */
-export async function isiHaritaCanli(K: Kafa): Promise<IsiHarita> { const a = isiHaritaAdim(K); let t = performance.now(); for (;;) { const r = a.next(); if (r.done) return r.value; if (performance.now() - t > 4) { await new Promise((ok) => setTimeout(ok, 0)); t = performance.now(); } } }
+export async function isiHaritaCanli(K: Kafa): Promise<IsiHarita> { const a = isiHaritaAdim(K); let t = performance.now(); for (;;) { const r = a.next(); if (r.done) return r.value; if (performance.now() - t > 4) { await kareAra(); t = performance.now(); } } }
