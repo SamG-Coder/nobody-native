@@ -46,7 +46,7 @@ On a touch screen one finger pulls. Two fingers that land together move the came
 | Parameter | Effect |
 |---|---|
 | `?yas=24` | Start at that age, from 8 to 90 |
-| `?lang=en`, `tr`, `es` | Language |
+| `?lang=en`, `tr`, `es`, `zh`, `ja` | Language |
 | `?hafif=1`, `0` | Force the lighter version on or off. It uses smaller maps and has no water and no sweat |
 | `?usul=0`, `1`, `2` | How carefully the page opens: `0` at full speed, `1` as on a weak computer, `2` as after an opening that was cut short |
 | `?alet=0` | No tools, only the man |
@@ -129,7 +129,7 @@ A few words you will meet often: `kare` frame, `ciz` draw, `kur` build, `adim` s
 
 Nobody was directed by Ediz Ege Mercan. The code was written by Claude Opus 5.6 in Claude Code, on 23 to 27 December 2026, over many rounds of looking, touching and correcting. That includes the scripts that measured the portraits and wrote the tables.
 
-The source is 17,471 lines of code in 392 files, shaders included. Blank lines and lines that hold only a comment are not counted. `npm run count` counts them again, with [`tools/count-lines.mjs`](tools/count-lines.mjs). Many of the lines are long.
+The source is 17,477 lines of code in 392 files, shaders included. Blank lines and lines that hold only a comment are not counted. `npm run count` counts them again, with [`tools/count-lines.mjs`](tools/count-lines.mjs). Many of the lines are long.
 
 ## Browser and hardware
 

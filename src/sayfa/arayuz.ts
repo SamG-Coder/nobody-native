@@ -1,7 +1,7 @@
 /** ARAYÜZ: iki köşe düğmesi, bir kez görünen iki ipucu (tutma; yaklaşınca gezme), açılamayınca kısa söz. */
 import './arayuz.css';
 import './kayit.css';
-import { SOZ, type Dil } from './dil.ts';
+import { DIL_KODU, SOZ, type Dil } from './dil.ts';
 import type { Neden } from './ileti.ts';
 import { Kaydirici } from '../yas/kaydirici.ts';
 import { GORUN, type Is, type Sureler, Yukleme } from './yukleme.ts';
@@ -13,7 +13,7 @@ export class Arayuz {
   private readonly kok = document.getElementById('ui')!; private readonly tuval = document.getElementById('sahne') as HTMLCanvasElement; private ipucuEl: HTMLElement | null = null; private zaman = 0;
   constructor(private readonly d: Dil, private readonly telefon: boolean, ses: (acik: boolean) => void, /** `?kayit=1` */ private readonly kayit = false) {
     this.kok.classList.toggle('kayit', kayit); /* telefonda okunur boy: kayit.css */ if (kayit) addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) this.kok.classList.toggle('gizli'); }); // çekimde ekranda yalnız yüz: her şey sönük ama çalışır
-    const s = SOZ[d]; document.documentElement.lang = d; document.title = s.baslik; this.tuval.setAttribute('role', 'img'); this.tuval.setAttribute('aria-label', s.sahne); this.tuval.setAttribute('aria-description', s.yapim); document.querySelector('meta[name=description]')?.setAttribute('content', s.yapim);
+    const s = SOZ[d]; document.documentElement.lang = DIL_KODU[d]; document.title = s.baslik; this.tuval.setAttribute('role', 'img'); this.tuval.setAttribute('aria-label', s.sahne); this.tuval.setAttribute('aria-description', s.yapim); document.querySelector('meta[name=description]')?.setAttribute('content', s.yapim);
     if (/\/play\//.test(location.pathname) && window.self === window.top) { const c = el('a', { id: 'cik', class: 'kose', href: '/', 'aria-label': s.cik }, this.kok); c.innerHTML = SVG('<path d="M5 5l10 10M15 5L5 15"/>'); c.onclick = (e) => { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; try { if (history.length > 1 && new URL(document.referrer).origin === location.origin) { e.preventDefault(); history.back(); } } catch { /* dışarıdan gelindi: ana sayfa */ } }; }
     const b = el('button', { id: 'ses', class: 'kose', type: 'button', 'aria-label': s.ses, 'aria-pressed': 'false' }, this.kok); b.innerHTML = SVG('<path d="M3 8v4h2.600L9.500 15.500V4.500L5.600 8z"/><path class="dalga" d="M12.300 7.300a4 4 0 0 1 0 5.400M14.700 5a7.200 7.200 0 0 1 0 10"/><path class="cizik" d="M12.800 8l4 4m0-4l-4 4"/>');
     b.onclick = (e) => { const a = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(a)); ses(a); if (e.detail) b.blur(); };
