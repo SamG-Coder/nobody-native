@@ -1,0 +1,17 @@
+function(eye_oracle name dump script)
+    add_executable(nobody_${name}_dump ${dump})
+    target_link_libraries(nobody_${name}_dump PRIVATE nobody_eyes)
+    add_test(NAME ${name}_parity COMMAND "${NODE_EXECUTABLE}" --experimental-strip-types
+        "${CMAKE_CURRENT_SOURCE_DIR}/${script}" $<TARGET_FILE:nobody_${name}_dump>)
+endfunction()
+
+eye_oracle(iris iris_dump.cpp iris_parity.mjs)
+eye_oracle(sclera sclera.cpp sclera.mjs)
+eye_oracle(lids lids_dump.cpp lids_parity.mjs)
+eye_oracle(optics optics.cpp optics.mjs)
+add_executable(nobody_globe_test globe.cpp)
+target_link_libraries(nobody_globe_test PRIVATE nobody_eyes)
+add_test(NAME eye_mesh COMMAND nobody_globe_test)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/pose/CMakeLists.txt")
+    add_subdirectory(pose)
+endif()

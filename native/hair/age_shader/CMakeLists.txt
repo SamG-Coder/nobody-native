@@ -1,0 +1,10 @@
+include(build.cmake)
+target_sources(nobody_hair PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/age.cc")
+if(BUILD_TESTING)
+    add_executable(nobody_hair_age_shader_test verify.cc)
+    target_include_directories(nobody_hair_age_shader_test PRIVATE "${root}")
+    target_link_libraries(nobody_hair_age_shader_test PRIVATE nobody_hair)
+    add_test(NAME hair_age_shader_test COMMAND nobody_hair_age_shader_test
+        "${CMAKE_BINARY_DIR}/tests/hair/reference")
+    set_tests_properties(hair_age_shader_test PROPERTIES FIXTURES_REQUIRED hair_age_oracle)
+endif()

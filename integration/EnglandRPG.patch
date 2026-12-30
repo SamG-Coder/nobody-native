@@ -1,0 +1,3040 @@
+diff --git a/docs/running.md b/docs/running.md
+index b07bd8706c77d62d90c1a7433843909c212028bb..54bd0148170976a3c75ef467792eb6da235d27e0 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -128,6 +128,25 @@ To use another prepared walking fit, pass its manifest directly to the engine.
+ .\out\EnglandRPG.exe --village --third-person --resident out/people/player/resident.json
+ ~~~
+
++### Nobody on a fitted body
++
++Use a head exported by the native C++ generator. Keep the matching `Resident.skin` beside `Resident.nobody`. The importer cuts away the bust below the neck and fits the face, eyes and groom to the first walking resident. The original wardrobe, body, skeleton and cloth simulation come from the resident files. The 58-year-old head was fitted to `english-146931` with a linen shirt, blue wool cote, grey wool hose, waxed boots and a leather girdle.
++
++~~~powershell
++.\target\release\englandrpg.exe out/holding/village.json --view --plantings out/holding/village.plants.json --third-person --resident out/people/second/resident.json --nobody out/Resident.nobody
++~~~
++
++To take pictures without opening a window, run the following in PowerShell 7 after building the renderer and preparing the Village, DLSS and resident. The script uses the resident's own walk and writes the unedited final frame of each shot, a route, a renderer report and a capture manifest. Choose a new output directory each time.
++
++~~~powershell
++.\tools\nobody.ps1 -File out/Resident.nobody -Resident out/people/second/resident.json -Village out/holding/village.json -Destination out/NobodyShots
++.\tools\nobody.ps1 -File out/Resident.nobody -Resident out/people/second/resident.json -Village out/holding/village.json -Destination out/NobodyWalk -Walk -Width 1920 -Height 1080
++~~~
++
++The second command records a continuous 60 fps walk and uses FFmpeg to encode it as a silent MP4. The replay keeps the full RGBA stream for inspection. Allow 2.5 GB for the default resident's walk at 1080p.
++
++Use a single fitted walking resident. The neck and its fibres deform with the skeleton. The eyes, mouth and upper groom follow the head as a unit, without independent facial animation. The fit does not transfer the original resident's facial wounds or dialogue rig. To verify the seam and the clothing against your actual files, set `ENGLANDRPG_NOBODY` and `ENGLANDRPG_RESIDENT` to the two input paths, then run `cargo test --release scene::nobody -- --include-ignored --nocapture`.
++
+ ### The working week
+
+ Four days in September 1368 with two or more fitted residents. The smith has William's sword, and he earns the price back by carrying dough to the common oven. It lasts about ten minutes. What it stands for and what is left out is in [work and prices](story/work.md#the-first-playable-piece).
+diff --git a/shaders/eye.glsl b/shaders/eye.glsl
+index 107998772e37f12d77040a10c8f0f2a3fe64e178..cfe279c9570e8f1638820b03bb0eebae5736b0a0 100644
+--- a/shaders/eye.glsl
++++ b/shaders/eye.glsl
+@@ -66,6 +66,116 @@ vec3 eyeGlint(vec3 p,vec3 d,vec3 n,float ior,float radius,float pitch,inout vec3
+     return fresnel*bell*SUN_OMEGA*solarRadiance(p);
+ }
+
++// Nobody's gzYansiL has a reflection-only eye light that moves with the
++// viewer. Trace its angular extent, so the real lids, lashes and village
++// still cut its reflection. HEYKEL's key measures 1.25 x 2.10 m at 1.30 m.
++// Evaluate the 58-year-old portrait settings in the rotating head frame.
++// Unlike a studio, the village supplies the irradiance from its daylight.
++struct EyeBox {
++    mat3 fromWorld;
++    vec3 centre;
++    vec3 lift;
++    vec2 scale, offset;
++    float power;
++};
++
++mat3 eyeYaw(float a) {
++    return mat3(cos(a),0.,-sin(a), 0.,1.,0., sin(a),0.,cos(a));
++}
++
++EyeBox eyeBox(int id,vec3 pos,vec3 d,float pitchMetres) {
++    mat3 head=mat3(objects[id].current);
++    mat3 local=transpose(mat3(head[0],head[2],-head[1]));
++    vec3 view=local*(-d);
++    float yaw=atan(view.x,max(view.z,.001)),pitch=asin(clamp(view.y,-1.,1.));
++    // studyo.ts DONUS and HEYKEL. Rotate the panel about HEDEF.
++    const float az=radians(-44.),el=radians(43.);
++    const vec3 key=vec3(sin(az)*cos(el),sin(el),cos(az)*cos(el));
++    const vec3 side=vec3(cos(az),0.,-sin(az));
++    float e=.2*pitch;
++    mat3 turn=eyeYaw(.8*yaw)*mat3(1.,0.,0., 0.,cos(e),-sin(e), 0.,sin(e),cos(e));
++    mat3 panel=transpose(turn*mat3(side,cross(key,side),key));
++    vec3 centre=panel*(vec3(0.,-.01,.05)-pos)+vec3(0.,0.,1.3);
++    // gzYansiL compensates the lamp's motion as the viewer passes it.
++    float nearSide=1.75*max(0.,-yaw-.12),farSide=clamp(yaw-.122,0.,.26);
++    float swing=-nearSide-.67*(.122-yaw)-.55*farSide;
++    float rise=.30*min(1.,nearSide)+.10*smoothstep(0.,.17,farSide);
++    float blend=smoothstep(.02,.20,farSide);
++    bool left=pos.x>0.;
++    float width=mix(left?1.12:1.,left?1.04:1.60,blend);
++    vec2 size=vec2(width,.5+.5*width);
++    vec2 shift=vec2(-.55,.13)/size+vec2(left?.17*(1.-blend):0.,0.);
++    vec2 scale=vec2(left?1.46:1.28,1.4)*(1.+.9*min(1.,nearSide))/size;
++    float distant=smoothstep(.09,.24,1000.*pitchMetres);
++    float power=mix(1.72,(left?1.86:1.22)*mix(1.12,1.,blend),distant);
++    power*=(1.-.45*min(1.,nearSide))*mix(1.,.74,blend);
++    return EyeBox(panel*eyeYaw(swing)*local,centre,panel[1]*rise,scale,shift,power);
++}
++
++float eyeLightBox(EyeBox box,vec3 r,float alpha) {
++    vec3 ray=normalize(box.fromWorld*r+box.lift);
++    if(ray.z<=0.)return 0.;
++    float t=box.centre.z/ray.z;
++    vec2 h=t*ray.xy-box.centre.xy;
++    const mat2 tilt=mat2(cos(.24),sin(.24),-sin(.24),cos(.24));
++    vec2 u=abs((tilt*h)*box.scale/vec2(.625,1.05)-box.offset);
++    float edge=length(max(u-.62,vec2(0.)))/.38;
++    float w=1.6*clamp(alpha*t/.625,.08,.9);
++    vec2 core=1.-smoothstep(vec2(.25),vec2(.95),u);
++    return (1.-smoothstep(1.-w,1.+w,edge))*(.65+.35*core.x*core.y);
++}
++
++// The outer face of Nobody's cornea stores the actual GGX alpha of the
++// tear film in tex.y. The angular footprint spans approximately twice
++// the change of normal over one pixel on the curved surface. Resolve the
++// reflected sky separately from the refracted pigment, just as for the
++// sharp interface in glass.glsl. Only unobstructed rays see daylight.
++vec3 cornealFilm(vec3 p,vec3 d,vec3 n,float ior,float radius,float pitch,float alpha,EyeBox box) {
++    float co=max(.001,-dot(n,d));
++    float a2=sq(alpha)+sq(.36*pitch/radius);
++    float a=sqrt(a2);
++    vec3 origin=p+n*EPS;
++    vec3 sun=normalize(frame.lightCenter.xyz);
++    vec3 solar=solarRadiance(p)*SUN_OMEGA;
++    float ci=dot(sun,n);
++    vec3 light=vec3(0.);
++    bool pass;
++    float fresnel;
++    Hit shade;
++    // The finite lobe reaches the light even where its geometrical
++    // mirror point lies under the lid. Test the lid at the actual hit.
++    if(ci>0. && !trace(origin,sun,10000.,true,shade)) {
++        vec3 halfVector=normalize(sun-d);
++        sampleInterface(d,halfVector,1./ior,-1.,pass,fresnel);
++        float projected=a2+SUN_WIDTH*.5;
++        float k=1.+(projected-1.)*sq(clamp(dot(n,halfVector),0.,1.));
++        float density=projected/(PI*k*k);
++        float mask=smithG1(co,a)*smithG1(ci,a);
++        light=solar*(fresnel*density*mask/(4.*co));
++    }
++    // Two equally weighted annuli of the GGX distribution. Offset the
++    // second ring by 45 degrees. A lash or a roof can cut either ring.
++    mat3 axes=basis(n);
++    for(int i=0;i<8;i++) {
++        float turn=float(i)*(.25*PI);
++        float slope=a*((i&1)==0?.57735027:1.7320508);
++        vec3 h=normalize(n+axes*vec3(slope*cos(turn),slope*sin(turn),0.));
++        float projected=-dot(d,h);
++        if(projected<=0.)continue;
++        vec3 r=sampleInterface(d,h,1./ior,-1.,pass,fresnel);
++        float cosine=dot(r,n);
++        if(cosine<=0. || trace(origin,r,10000.,true,shade))continue;
++        float mask=smithG1(co,a)*smithG1(cosine,a);
++        vec3 sky=daylight(r);
++        // Projected solid angle .65*cepheE(full) + .35*cepheE(55%).
++        const float omega=.78675357;
++        vec3 key=(solar+PI*sky)*vec3(1.48,1.68,1.90)*(box.power/omega);
++        vec3 seen=mix(sky,key,eyeLightBox(box,r,a));
++        light+=seen*(fresnel*mask*projected/(8.*co*dot(n,h)));
++    }
++    return light;
++}
++
+ // Light passes the clear shell and is dimmed by the thin edge of the white.
+ // Nothing gets through a lid, a lash or the skin.
+ bool thinWhite(Hit h,inout vec3 veil) {
+@@ -213,7 +323,16 @@ vec3 eyeLight(Hit h,vec3 d,vec3 known,out vec3 soft) {
+                         (f0.n.xyz*h.b.x+f1.n.xyz*h.b.y+f2.n.xyz*h.b.z));
+     if(dot(face,d)>0.)face=-face;
+     float pitch=h.t*2.*length(frame.right.xyz)/float(frame.film.x);
+-    vec3 glint=eyeGlint(at,d,face,f0.tex.w,radius,pitch,known);
++    float film=dot(h.b,vec3(f0.tex.y,f1.tex.y,f2.tex.y));
++    vec3 glint;
++    if(film>0.) {
++        vec3 local=f0.p.xyz*h.b.x+f1.p.xyz*h.b.y+f2.p.xyz*h.b.z;
++        float y=dot(h.b,vec3(f0.tex.x,f1.tex.x,f2.tex.x));
++        vec3 source=vec3(local.x,y,-local.y-.008);
++        EyeBox box=eyeBox(h.objectID,source,d,pitch);
++        glint=cornealFilm(at,d,face,f0.tex.w,radius,pitch,film,box);
++    }
++    else glint=eyeGlint(at,d,face,f0.tex.w,radius,pitch,known);
+     known+=glint+eyeTear(at,d,face,lidsAt(h.objectID,at,face),pitch);
+     if(seen)
+         known+=irisLight(q,normalize(frame.lightCenter.xyz),10000.)*solarRadiance(at)*SUN_OMEGA;
+diff --git a/shaders/eye_film.glsl b/shaders/eye_film.glsl
+index 9f799fd7e96677af7e3c2e981f4e66134ff50374..cc05b6a0325ab0e999fd794effc44a16b081a367 100644
+--- a/shaders/eye_film.glsl
++++ b/shaders/eye_film.glsl
+@@ -12,9 +12,10 @@ struct Lids {
+     float place;     // millimetres along the lower lid where tears are near
+ };
+
+-// The globe and its film are charted and its shell is clear. The lining of
+-// the lids is neither.
+-bool lidLining(Vertex a) { return a.tex.z==-1.; }
++// Vertex-painted globes and menisci both use the Eyes layer. The meniscus
++// reaches the lid and must stop a lid-distance ray, unlike the globe.
++bool meniscus(Vertex a) { return a.tex.z==-1. && a.tex.x==-2.; }
++bool lidLining(Vertex a) { return a.tex.z==-1. && a.tex.x!=-1.; }
+ float alongLid(Vertex a,Vertex b,Vertex c,vec3 at) {
+     return skinPlaced(a)?dot(at,vec3(skinRest(a).x,skinRest(b).x,skinRest(c).x)):0.;
+ }
+@@ -141,7 +142,14 @@ void eyeWhite(Hit h,vec3 d,vec3 n,inout vec3 m,inout vec3 rho,inout float roughn
+ // the temporal pass takes each hit for an outlier and cuts it.
+ void eyeSurface(Hit h,Vertex a,Vertex b,Vertex c,vec3 d,vec3 n,inout vec3 m,inout vec3 rho,
+                 inout float roughness,inout float spec,inout vec4 film) {
+-    if(a.tex.z>=0.)eyeWhite(h,d,n,m,rho,roughness,spec);
++    if(meniscus(a)) {
++        // siviAg supplies the curved wet surface itself. Keep its edge
++        // colour, tear coverage and authored GGX alpha. Reapplying the
++        // synthetic scleral fold here would wash out that narrow strip.
++        m=normalize(n-d*max(0.,.06+dot(n,d)));
++        roughness=sqrt(max(.01,roughness));
++    }
++    else if(!lidLining(a))eyeWhite(h,d,n,m,rho,roughness,spec);
+     else if(skinPlaced(a))lidRim(h,a,b,c,d,n,m,roughness,spec);
+     else return;
+     film=vec4(max(.01,sq(roughness)),1.,spec,2.);
+diff --git a/shaders/fibre.glsl b/shaders/fibre.glsl
+index dfe768ade2c4b9f0017654758a645d50e5f22a88..d64c94f1da3f0d01770534a70b7d33c514a116b3 100644
+--- a/shaders/fibre.glsl
++++ b/shaders/fibre.glsl
+@@ -12,6 +12,7 @@ const float FIBRE_THROUGH=.28;  // broad light leaving by the far side
+ const float FIBRE_BODY=.95;     // keeps the authored colour at front light
+ const float FIBRE_SHEEN=.35;    // worn, dusty scales reflect less than clean ones
+ const float FIBRE_GLOW=.25;     // light of a lamp passing straight through
++#include "nobody_fibre.glsl"
+
+ float fibreRidge(float x,float width) {
+     return exp(-.5*sq(x/width))/(2.5066283*width);
+@@ -75,6 +76,13 @@ vec3 fibreResponse(Surface s,vec3 wo,vec3 wi,bool lamp,out float pdf,out vec3 gl
+     float halfTurn=sqrt(.5+.5*turn);
+     float lean=max(.25,sqrt(.5+.5*(ci*co+si*so)));
+     pdf=ci*fibreWrap(turn,s.transmit)/PI;
++    if(s.film.w<0.) {
++        // Match the native portrait renderer's four directional lobes.
++        // The broad component from nearby skin is traced in this scene.
++        Fibre strand=fibreInit(s);
++        glossyTerm=fibreBSDF(strand,axis,wi,wo)*s.metalShare;
++        return glossyTerm;
++    }
+     float x=si+so,width=max(.04,s.alpha);
+     float v=1.-sqrt(clamp(.5+.5*dot(wo,wi),0.,1.));
+     // The rough scales soften the mirror-like rise towards grazing light.
+diff --git a/shaders/frame.glsl b/shaders/frame.glsl
+index a2f6f0b9d3553c0054b19a48f8ed4d3fc7fc4c48..bb5164dac9b8ccbbc3a90601dd547cebe2953d1d 100644
+--- a/shaders/frame.glsl
++++ b/shaders/frame.glsl
+@@ -34,6 +34,8 @@ struct Hair {
+     uint first;     // its first face
+     float specular; // of all hair
+     uint end;       // one more than the last face
++    uint pigmentCount;
++    uvec2 pigments; // optional signed float pair per ring
+ };
+ // Everything else of people, see bodies.glsl.
+ struct Bodies {
+diff --git a/shaders/glass.glsl b/shaders/glass.glsl
+index e7a2bd613bf1468f0da4d97cc7e68cb92fed2d15..07a5ecb4c6a9da34290b0b06a62661c4a71585cf 100644
+--- a/shaders/glass.glsl
++++ b/shaders/glass.glsl
+@@ -59,6 +59,10 @@ vec3 connection(Hit h,vec3 o,vec3 d,int reflectAt,out uint terminal,out uint pig
+         d=wi;
+         if(!traceFrom(o,d,0.,10000.,false,h)) {
+ #ifdef OPEN_SKY
++            // The measured tear film is integrated over the sky and solar
++            // disc by eyeLight(). Leave the sharp refracted path intact.
++            if(level==0 && reflectAt==0 && a.tex.y>0. &&
++               materialLayer(objects[outer].flags)==EYES_LAYER)return vec3(0.);
+             if(used && frame.daylight.w>0.)return weight*(daylight(d)+solarDisc(o,d));
+ #endif
+             break;
+diff --git a/shaders/hair.glsl b/shaders/hair.glsl
+index 863021382dcc6307393f431cea6af181d1ed08c7..2a6d4c512c9734f61e54cb4c81845d67318b6e67 100644
+--- a/shaders/hair.glsl
++++ b/shaders/hair.glsl
+@@ -15,6 +15,14 @@ layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer HairMid
+ layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer HairRest {
+     vec4 data[]; // w is the radius of the thread
+ };
++layout(buffer_reference,std430,buffer_reference_align=8) readonly buffer HairPigments {
++    vec2 data[];
++};
++vec4 threadTex(uint ring) {
++    if(ring<frame.hair.pigmentCount)
++        return vec4(HairPigments(frame.hair.pigments).data[ring],-1.,0.);
++    return vec4(0.,0.,-1.,0.);
++}
+ // Marks the number of a corner. The rest counts three to a piece.
+ const uint THREAD=0x80000000u;
+
+@@ -69,11 +77,11 @@ void loadThread(uint piece,vec3 side,out Vertex a,out Vertex b,out Vertex c) {
+     HairWords looks=HairWords(frame.hair.looks);
+     vec4 near=unpackUnorm4x8(looks.data[ring]),far=unpackUnorm4x8(looks.data[ring+1u]);
+     a=Vertex(vec4(from+radius*side,near.w),vec4(side,frame.hair.specular),
+-             vec4(near.rgb*near.rgb,0.),vec4(0.,0.,-1.,0.));
++             vec4(near.rgb*near.rgb,0.),threadTex(ring));
+     b=a;
+     b.n.xyz=cross(axis,side);
+     b.p.xyz+=1.7320508*radius*b.n.xyz;
+-    c=Vertex(vec4(a.p.xyz+max(reach,1.e-6)*axis,far.w),a.n,vec4(far.rgb*far.rgb,0.),a.tex);
++    c=Vertex(vec4(a.p.xyz+max(reach,1.e-6)*axis,far.w),a.n,vec4(far.rgb*far.rgb,0.),threadTex(ring+1u));
+ }
+ // The ring that a numbered corner belongs to.
+ uint cornerRing(uint id) {
+@@ -86,7 +94,7 @@ Vertex threadVertex(uint id) {
+     uint ring=cornerRing(id);
+     vec4 look=unpackUnorm4x8(HairWords(frame.hair.looks).data[ring]);
+     return Vertex(vec4(threadMiddle(frame.hair.now,ring),look.w),
+-                  vec4(0.,0.,1.,frame.hair.specular),vec4(look.rgb*look.rgb,0.),vec4(0.,0.,-1.,0.));
++                  vec4(0.,0.,1.,frame.hair.specular),vec4(look.rgb*look.rgb,0.),threadTex(ring));
+ }
+ // The middle of its ring before anything moved.
+ vec3 threadRest(uint id) { return HairRest(frame.hair.rest).data[cornerRing(id)].xyz; }
+diff --git a/shaders/material.glsl b/shaders/material.glsl
+index b145ad768db313968a2426e9a4652236102da979..108c65ac3b50b17edea57e534917d0f3fa35a120 100644
+--- a/shaders/material.glsl
++++ b/shaders/material.glsl
+@@ -9,7 +9,7 @@ struct Surface {
+     float spec, alpha, transmit, metalShare;
+     bool groove, sloped;
+     vec3 axis;
+-    vec4 film; // skin and eyes only, see skin_surface.glsl
++    vec4 film; // positive w for skin/eyes, negative for fibre pigments
+ };
+ #include "fibre.glsl"
+ #include "skin_surface.glsl"
+@@ -290,8 +290,17 @@ Surface materialAt(Hit h,Vertex a,Vertex b,Vertex c,vec3 d,bool eyeRay,out bool
+             float reach=eyeRay?eyePixel(d,h.t)/(.003*sqrt(max(.02,abs(dot(d,ng))))):0.;
+             if(clay>0.)tile.colour=mix(tile.colour,clayed(tile.colour,reach),clay*(1.-turf));
+         }
+-        rho=min(vec3(1.),rho*tile.colour);
+-        roughness*=tile.roughness;
++        if(roughness<.99999 && materialLayer(objects[h.objectID].flags)==SKIN_LAYER && nobodyChart(a)) {
++            // The generated neck carries the fitted shoulder colour in
++            // its tint. Its atlas supplies the upper skin and roughness.
++            float nativeWeight=roughness;
++            rho=clamp(rho+nativeWeight*(tile.colour-1.),vec3(0.),vec3(1.));
++            tile.normal=normalize(mix(vec3(0.,0.,1.),tile.normal,nativeWeight));
++            roughness=mix(.47,tile.roughness,nativeWeight);
++        } else {
++            rho=min(vec3(1.),rho*tile.colour);
++            roughness*=tile.roughness;
++        }
+         if(fabric!=0u) {
+             // Only the camera is close enough to see threads, creases and crumbs.
+             float pixel=eyeRay?eyePixel(d,h.t):1.;
+@@ -427,12 +436,25 @@ Surface materialAt(Hit h,Vertex a,Vertex b,Vertex c,vec3 d,bool eyeRay,out bool
+     vec4 film=vec4(0.);
+     if(eyeRay && sloped) {
+         uint layer=materialLayer(objects[h.objectID].flags);
+-        if(layer==SKIN_LAYER)skinSurface(h,a,b,c,d,n,dry,m,rho,roughness,spec,film);
++        if(layer==SKIN_LAYER) {
++            if(nobodyChart(a))
++                nobodySurface(h,a,b,c,d,surfaceNormal,n,m,roughness,spec,film);
++            else skinSurface(h,a,b,c,d,n,dry,m,rho,roughness,spec,film);
++        }
+         else if(layer==EYES_LAYER)eyeSurface(h,a,b,c,d,n,m,rho,roughness,spec,film);
+     }
+     vec3 axis=vec3(0.);
+-    if(a.tex.z==-1. && materialLayer(objects[h.objectID].flags)==HAIR_LAYER)
++    if(a.tex.z==-1. && materialLayer(objects[h.objectID].flags)==HAIR_LAYER) {
++        vec3 painted=rho;
+         axis=fibreShape(a,b,c,rotation,surfaceNormal,d,eyeRay?h.t:0.,n,m,ng,rho,transmit,metalShare);
++        // The generated groom stores melanin in its uncharted coordinates.
++        // Its F0 is that of a fibre of index 1.55. Account for the packed
++        // normal quantization of the triangle fallback on older cards.
++        if(abs(a.n.w-.046521)<.0001 && any(notEqual(a.tex.xy,vec2(0.)))) {
++            film=vec4(a.tex.xy*h.b.x+b.tex.xy*h.b.y+c.tex.xy*h.b.z,0.,-1.);
++            rho=painted;
++        }
++    }
+     return Surface(n,m,ng,rho,spec,max(.01,sq(roughness)),transmit,metalShare,groove,sloped,axis,film);
+ }
+
+diff --git a/shaders/nobody_fibre.glsl b/shaders/nobody_fibre.glsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..d273bf4d15128bbc871c83cbd5bea9a1a4c23bc8
+--- /dev/null
++++ b/shaders/nobody_fibre.glsl
+@@ -0,0 +1,110 @@
++// Chiang's four fibre lobes as used by src/kil/kil.wgsl. We have actual
++// triangles and ray hits, so sample the scene lights directly and
++// apply the longitudinal model without its point-light angular broadening.
++const float FIBRE_ETA=1.55;
++float fibreFresnel(float c) {
++    float g=sqrt(1.-(1.-c*c)/(FIBRE_ETA*FIBRE_ETA));
++    float a=(FIBRE_ETA*c-g)/(FIBRE_ETA*c+g), b=(c-FIBRE_ETA*g)/(c+FIBRE_ETA*g);
++    return .5*(a*a+b*b);
++}
++float fibreLogistic(float x,float width) {
++    x=abs(x-2.*PI*round(x/(2.*PI)));
++    float e=exp(-x/width), p=1./(1.+exp(-PI/width));
++    return e/(width*(1.+e)*(1.+e)*(2.*p-1.));
++}
++float fibreLnI0(float x) {
++    if (x>12.) return x-.5*log(2.*PI*x)+1./(8.*x)+1./(16.*x*x);
++    float t=1., sum=1., q=.25*x*x;
++    for (int i=1; i<16; ++i) {
++        t*=q/float(i*i);
++        sum+=t;
++    }
++    return log(sum);
++}
++float fibreM(float si,float ci,float so,float co,float v) {
++    float e=fibreLnI0(ci*co/v)-si*so/v;
++    if (v<=.1) return exp(e-1./v+.6931+log(.5/v));
++    return exp(e)/(v*(exp(1./v)-exp(-1./v)));
++}
++vec4 fibreLongitudinal(float si,float ci,float so,float co,float grey) {
++    const vec3 A=.0436*vec3(2.,-1.,-4.);
++    const float bm=.18;
++    const float sd=.726*bm+.812*bm*bm+3.7*pow(bm,20.);
++    const float v=sd*sd;
++    vec3 s=so*cos(A)-co*sin(A), c=abs(co*cos(A)+so*sin(A));
++    return vec4(fibreM(si,ci,s.x,c.x,v),fibreM(si,ci,s.y,c.y,.25*v),
++                fibreM(si,ci,s.z,c.z,4.*v),fibreM(si,ci,so,co,4.*v+.6*grey));
++}
++
++// Reflectance integrated by native/hair/colour.cpp PigmentTable for
++// grey=0 and grey=1. Undo only this part of the vertex colour. The original
++// root, tip, white beard and tuft variation remains in the gain.
++float fibreAlbum(float sa,float grey) {
++    const float lut[32]=float[32](
++        1.,.92398417,.73239553,.50254893,.30071604,.15755036,.07244302,.02926123,
++        .01039687,.00325852,.00091006,.00023306,.00004719,.00001078,.00001078,.00001078,
++        1.,.92394853,.73238963,.50255340,.30069974,.15755625,.07243999,.02925687,
++        .01039905,.00325878,.00090669,.00023454,.00005174,.00001319,.00001002,.00001002);
++    float z=15.*sqrt(clamp(sa/8.,0.,1.));
++    int j=min(14,int(z)), base=j+int(grey)*16;
++    return mix(lut[base],lut[base+1],z-float(j));
++}
++
++struct Fibre {
++    vec3 sigmaA, gain;
++    float grey, width;
++    bool beard;
++};
++Fibre fibreInit(Surface s) {
++    // UV carries the two original pigments after boyTonu(). X below
++    // zero marks a grey fibre, with (-1,0) reserved for peach fuzz and
++    // values at or below -2 for the glinting white beard (akS).
++    vec2 p=s.film.xy;
++    bool fuzz=abs(p.x+1.)<1e-5 && abs(p.y)<1e-6;
++    float grey=p.x<0. && !fuzz ? 1. : 0.;
++    bool beard=p.x<=-2.;
++    if (grey>0.) p.x=(beard?-2.:-1.)-p.x;
++    vec3 sigmaA=fuzz ? vec3(.01,.015,.025) :
++        p.x*vec3(.419,.697,1.37)+max(p.y,0.)*vec3(.187,.4,1.05)+max(-p.y,0.)*vec3(1.,1.04,1.12);
++    vec3 album=vec3(fibreAlbum(sigmaA.x,grey),fibreAlbum(sigmaA.y,grey),fibreAlbum(sigmaA.z,grey));
++    float b=mix(.3,.55,grey);
++    float width=.6267*(.265*b+1.194*b*b+5.372*pow(b,22.));
++    // hairReflectance explicitly removed the scale reflection from the
++    // integrated colour. Restore it to both hemispherical estimates before
++    // computing gains for the complete response (R, TT, TRT, remainder).
++    // In dark melanin the transmitted blue component alone tends to zero.
++    vec3 gain=mix(s.rho,vec3(1.),s.spec)/mix(album,vec3(1.),s.spec);
++    return Fibre(sigmaA,gain,grey,sqrt(width*width+.0091),beard);
++}
++
++vec3 fibreBSDF(Fibre f,vec3 T,vec3 L,vec3 V) {
++    float si=clamp(dot(T,L),-.999,.999), so=clamp(dot(T,V),-.999,.999);
++    float ci=sqrt(1.-si*si), co=sqrt(1.-so*so);
++    vec3 Vd=(V-so*T)/co, Ld=(L-si*T)/ci;
++    float phi=atan(dot(Ld,cross(T,Vd)),dot(Ld,Vd));
++    vec4 M=fibreLongitudinal(si,ci,so,co,f.grey);
++    float et=sqrt(FIBRE_ETA*FIBRE_ETA-so*so)/co;
++    float ct=sqrt(1.-so*so/(FIBRE_ETA*FIBRE_ETA));
++    vec3 sum=vec3(0.);
++    // NpOrt across the projected width, using the original seven-point cap.
++    for(int i=0;i<7;++i) {
++        float h=(float(i)-3.)/3.5;
++        float sg=h/et, gt=asin(sg), go=asin(h);
++        vec3 tr=exp(f.sigmaA*(-2.*sqrt(1.-sg*sg)/ct));
++        float F=fibreFresnel(co*sqrt(1.-h*h));
++        vec3 a1=(1.-F)*(1.-F)*tr;
++        vec3 a2=a1*tr*F;
++        vec3 a3=a2*F*tr/max(1.-F*tr,vec3(1e-4));
++        float oz=.42*f.grey*(1.-smoothstep(.5,.9,abs(h)));
++        sum+=M.x*F*fibreLogistic(phi+2.*go,f.width)
++            +M.y*(1.-oz)*a1*fibreLogistic(phi-(2.*gt-2.*go+PI),f.width)
++            +M.z*a2*fibreLogistic(phi-(4.*gt-2.*go+2.*PI),f.width)
++            +M.w*(a3+oz*a1)/(2.*PI);
++    }
++    vec3 intensity=sum/7.;
++    if(f.beard) {
++        float glint=(dot(T,normalize(L+V))+.04)/.16;
++        intensity+=.09*exp(-glint*glint);
++    }
++    return f.gain*intensity;
++}
+diff --git a/shaders/skin_surface.glsl b/shaders/skin_surface.glsl
+index eebf014d3acc1f184fe8c8085bc3d2fd7a957bdc..d0e85d9cf784868e211738bfc7ef078de606ca7e 100644
+--- a/shaders/skin_surface.glsl
++++ b/shaders/skin_surface.glsl
+@@ -11,6 +11,46 @@
+ // The chart of the generated body. Row bands belong to separate parts.
+ const vec2 SKIN_CHART=vec2(1024.,8192.);
+
++// The resident atlas keeps its 1:8 layout even on the smaller crowd
++// levels. Nobody uses a square chart, including at lower resolutions.
++bool nobodyChart(Vertex a) {
++    if(a.tex.z<0.)return false;
++    ivec2 size=mapSize(uint(a.tex.z));
++    return size.x==size.y;
++}
++
++// Nobody's chart already contains relief in the tangent normal and does
++// not share the resident's row bands. Read the low and high nibbles of
++// normal.a separately before interpolation so film never spills into oil.
++vec2 nobodyOil(uint word) {
++    uint pair=mapWord(word)>>24u;
++    return vec2(pair&15u,pair>>4u)/15.;
++}
++
++// lobu() and the reflection normal in Nobody's src/cizici/yuzey.wgsl.
++// The generator stores the fourth root of the roughness product in the
++// colour plane's alpha, and the local Fresnel coefficient at the vertices.
++// EnglandRPG traces its own light sources and filters incident light.
++void nobodySurface(Hit h,Vertex a,Vertex b,Vertex c,vec3 d,vec3 smoothN,vec3 n,
++                   out vec3 m,inout float roughness,inout float spec,out vec4 film) {
++    vec4 uv=a.tex;
++    uv.xy=a.tex.xy*h.b.x+b.tex.xy*h.b.y+c.tex.xy*h.b.z;
++    Footprint fp=footprint(uv);
++    uvec4 k=fp.taps+fp.stride;
++    vec2 oil=mix(mix(nobodyOil(k.x),nobodyOil(k.y),fp.f.x),
++                 mix(nobodyOil(k.z),nobodyOil(k.w),fp.f.x),fp.f.y);
++    float y=.5*smoothstep(.1,.9,oil.x);
++    float alpha=.92*sq(roughness);
++    float share=mix(mix(.34+.3*oil.x,.8,y),.95,oil.y);
++    film=vec4(max(.01,alpha*(.92-.27*y)),share,spec,1.);
++    roughness=sqrt(min(alpha+.16,.7));
++    vec3 slope=n-smoothN;
++    m=normalize(smoothN+slope*mix(mix(1.6,1.15,oil.y),1.,smoothstep(.08,.24,length(slope))));
++    m=normalize(m-d*max(0.,.10+dot(m,d)));
++    float v=1.-clamp(dot(n,-d),0.,1.);
++    spec=min(.34,spec+.45*v*sq(sq(v)));
++}
++
+ struct SkinGrain {
+     float chance, spread, depth; // pores: share of cells, sigma and depth in mm
+     vec2 cells;                  // plates per mm along the two chart axes
+diff --git a/src/accel/hair.rs b/src/accel/hair.rs
+index 5030de5d799d38bc59386543884449b1399fa3ec..c757836c08c1383738871b2729e9fdb8a1792602 100644
+--- a/src/accel/hair.rs
++++ b/src/accel/hair.rs
+@@ -56,8 +56,11 @@ pub struct Threads {
+     specular: f32,
+     /// One more than the last face.
+     end: u32,
+-    _pad: [u32; 3],
++    /// The optional two-channel pigment array occupies the old padding.
++    pigment_count: u32,
++    pigments: u64,
+ }
++const _: () = assert!(size_of::<Threads>() == 64);
+
+ /// All hair of a scene. The rings and the pieces between them keep the order
+ /// in which their corners and faces lie in the scene.
+@@ -73,6 +76,7 @@ pub(super) struct Hair {
+     /// farther on in `binding` lies what moves it then.
+     bare: Vec<[u32; 2]>,
+     pub looks: Arc<Buffer>,
++    pigments: Option<Buffer>,
+     /// The middles in this frame and in the last one. They take turns like
+     /// the positions of everything else that moves.
+     pub middles: Turns,
+@@ -119,6 +123,22 @@ impl Hair {
+         let place = |ring: &_| middle(corners(ring)).truncate();
+         let moving = input | Usage::TRANSFER_SRC;
+         let owners = away::owners(s, absent, |piece| rings_of(tail.vertex, piece));
++        // A native groom carries the two absorption parameters as signed
++        // floats. Keep the full precision of the triangular fallback. Only
++        // fitted rings have these values, never the extra crowd capacity.
++        let native = tail
++            .locks
++            .iter()
++            .any(|(i, _)| s.parts[*i].name.starts_with("Nobody | "));
++        let pigments = if native {
++            Some(stage.upload_each(
++                rings,
++                |ring| [ring[0].uv.x, ring[0].uv.y],
++                Usage::SHADER_DEVICE_ADDRESS,
++            )?)
++        } else {
++            None
++        };
+         Ok(Self {
+             first: tail.vertex,
+             face: tail.triangle,
+@@ -127,6 +147,7 @@ impl Hair {
+             rest: stage.upload_open(rings, open, |ring| middle(corners(ring)), input)?,
+             binding: stage.upload_open(&binding, open, |own| *own, Usage::empty())?,
+             bare,
++            pigments,
+             looks: stage.upload_open(rings, open, look, Usage::SHADER_DEVICE_ADDRESS)?,
+             middles: Turns::upload(stage, (rings, open), &owners, place, moving)?,
+             pieces: stage.upload_open(
+@@ -190,14 +211,15 @@ impl Hair {
+             first: self.face,
+             specular: self.specular,
+             end: self.end,
+-            _pad: [0; 3],
++            pigment_count: self.pigments.as_ref().map_or(0, |b| (b.size / 8) as u32),
++            pigments: self.pigments.as_ref().map_or(0, |b| b.address()),
+         }
+     }
+
+     pub fn bytes(&self) -> u64 {
+         let [a, b] = &self.middles.both;
+         let all = [&self.rest, &self.binding, &self.looks, a, b, &self.pieces];
+-        all.iter().map(|b| b.size).sum()
++        all.iter().map(|b| b.size).sum::<u64>() + self.pigments.as_ref().map_or(0, |b| b.size)
+     }
+
+     /// Lay a wound in. It names the corners of whole rings.
+diff --git a/src/accel/opened.rs b/src/accel/opened.rs
+index ed8eac35c591c89ed279da1bc69cc21cd841699a..906e91fa51da07277119b20eb59e8e9da19a3c08 100644
+--- a/src/accel/opened.rs
++++ b/src/accel/opened.rs
+@@ -142,7 +142,12 @@ impl Numbers<'_> {
+
+ impl Layout {
+     pub fn new(s: &Scene, bodies: Option<&Bodies>) -> Self {
+-        let corners = bodies.map_or(0..0, |b| b.own(&s.store));
++        // With a single walking resident there is no wound storage.
++        // The empty 0..0 sentinel precedes every resident in the site
++        // and must not be rebased against the first skinned vertex.
++        let corners = bodies
++            .filter(|_| !s.store.is_empty())
++            .map_or(0..0, |b| b.own(&s.store));
+         let base = s.parts.iter().position(|p| p.spare);
+         let spare = &s.parts[base.unwrap_or(s.parts.len())..];
+         let faces = match (spare.first(), spare.last()) {
+diff --git a/src/main.rs b/src/main.rs
+index 536e0e24f8a923240d44f4680a4d768438cede44..32323f79b0f8327821072e3400e4a4cfd85ee6c9 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -86,6 +86,7 @@ englandrpg --play [viewer options]  (defaults to the prepared opening)\nenglandr
+   --mesh-cache-mib N  limit immutable shading vertices in device memory, 0 keeps all resident
+   --plantings FILE   append transforms for a site's existing TreeGen species
+   --resident FILE    add one fitted HumanGenProc exterior to a Village inspection
++  --nobody FILE      fit the native Nobody head and groom to the first --resident
+   --opponent FILE    add a second fitted resident and enable sword combat
+   --neighbour FILE   add somebody who only lives there, up to two
+   --work             four days of work for a sword, with the opponent as the smith
+@@ -143,6 +144,7 @@ struct Options {
+     mesh_stream: Option<PathBuf>,
+     plantings: Option<PathBuf>,
+     resident: Option<PathBuf>,
++    nobody: Option<PathBuf>,
+     opponent: Option<PathBuf>,
+     neighbours: Vec<PathBuf>,
+     combat: combat::Settings,
+@@ -203,6 +205,7 @@ impl Options {
+             mesh_stream: None,
+             plantings: None,
+             resident: None,
++            nobody: None,
+             opponent: None,
+             neighbours: vec![],
+             combat: Default::default(),
+@@ -310,6 +313,10 @@ impl Options {
+                     ensure!(s.resident.is_none(), "repeated --resident");
+                     s.resident = Some(next()?.into());
+                 }
++                "--nobody" => {
++                    ensure!(s.nobody.is_none(), "repeated --nobody");
++                    s.nobody = Some(next()?.into());
++                }
+                 "--third-person" => s.third_person = true,
+                 "--work" => s.work = true,
+                 "--live" => {
+@@ -1089,6 +1096,7 @@ fn read(o: &Options, shown: bool) -> Result<Scene> {
+             added: &added,
+             beasts: &beasts,
+             crowd: crowd.as_deref(),
++            nobody: o.nobody.as_deref(),
+         },
+     )?;
+     if let Some(path) = &o.elder {
+diff --git a/src/scene.rs b/src/scene.rs
+index 31fb003beac62e058609c29ead0e077fb9e8f1c8..a9d1fb70f9b4994cc32c307b551055412207b388 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -21,6 +21,7 @@ pub(crate) mod hair;
+ mod landscape;
+ pub(crate) mod layer_index;
+ pub(crate) mod mesh_merge;
++mod nobody;
+ pub(crate) mod objects;
+ pub(crate) mod resident;
+ mod section;
+@@ -343,6 +344,7 @@ fn read_geometry(
+ /// into the rooms, and the horses, each with his `horse.json`.
+ #[derive(Clone, Copy, Default)]
+ pub struct Stable<'a> {
++    pub nobody: Option<&'a Path>,
+     /// The yard, the rooms, and land beyond the village, each like the others.
+     pub added: &'a [&'a Path],
+     pub beasts: &'a [&'a Path],
+@@ -440,7 +442,7 @@ impl Scene {
+         stable: Stable<'_>,
+     ) -> Result<Self> {
+         let bare = plants.is_none() && residents.is_empty() && objects.is_empty();
+-        if bare && stable.added.is_empty() {
++        if bare && stable.added.is_empty() && stable.nobody.is_none() {
+             ensure!(neighbours.is_empty(), "neighbours need a resident");
+             return match pages {
+                 None => Self::load(path),
+@@ -502,6 +504,7 @@ impl Scene {
+             "little endian data required"
+         );
+         if path.extension().is_some_and(|e| e == "treegen") {
++            ensure!(stable.nobody.is_none(), "Nobody requires a scene header");
+             ensure!(residents.is_empty(), "resident requires a site");
+             ensure!(plants.is_none(), "additional plantings require a site");
+             ensure!(
+@@ -543,7 +546,15 @@ impl Scene {
+             added,
+             beasts,
+             crowd,
++            nobody,
+         } = stable;
++        ensure!(
++            nobody.is_none() || !residents.is_empty(),
++            "--nobody requires --resident"
++        );
++        let mut head = nobody
++            .map(|path| nobody::open(path, &mut capacity))
++            .transpose()?;
+         let book = (crowd.map(|file| crate::crowd::Book::open(file).map(std::sync::Arc::new)))
+             .transpose()?;
+         let mut added = (added.iter())
+@@ -738,6 +749,10 @@ impl Scene {
+         for (k, (outfit, able)) in outfits.into_iter().zip(able).enumerate() {
+             let manner = (k + 1).saturating_sub(residents.len());
+             outfit.append(&mut scene, manner as u32, able)?;
++            if let Some(head) = head.take() {
++                head.fit(&mut scene, k)?;
++                crate::load_mark("Nobody fitted to resident");
++            }
+             crate::load_mark(format_args!("man {k}"));
+         }
+         for (k, beast) in herd.into_iter().enumerate() {
+diff --git a/src/scene/hair.rs b/src/scene/hair.rs
+index ca35ffca6295f017d46a703a7624cfaf4871dfff..d94ea707a8487d7113186d05cf8003139b654ea4 100644
+--- a/src/scene/hair.rs
++++ b/src/scene/hair.rs
+@@ -13,7 +13,7 @@ use std::ops::Range;
+ /// A strand is a tube of rings with this many points.
+ pub(crate) const RING: usize = 3;
+ /// The faces from one ring to the next, as the fitting writes them.
+-const TUBE: [u32; 18] = [0, 1, 3, 3, 1, 4, 1, 2, 4, 4, 2, 5, 2, 0, 5, 5, 0, 3];
++pub(super) const TUBE: [u32; 18] = [0, 1, 3, 3, 1, 4, 1, 2, 4, 4, 2, 5, 2, 0, 5, 5, 0, 3];
+ pub(crate) const SIDES: usize = TUBE.len() / 3;
+
+ /// The end of the scene, where there is nothing but hair.
+@@ -60,8 +60,15 @@ impl Scene {
+         let own = |p: &&Part| matches!(p.kind, Kind::Head | Kind::Skinned) && !p.lent;
+         let part = self.parts.iter().filter(own).min_by_key(|p| p.first)?;
+         let ids = &self.indices[3 * part.first as usize..][..3 * part.count as usize];
++        // Trimming a skin surface can leave a few unreferenced points at
++        // the beginning. Its deformation binding still owns the whole run.
++        let first = *ids.iter().min()?;
++        let bound = self
++            .actors
++            .get(part.actor)
++            .and_then(|actor| actor.pieces.iter().map(|piece| piece.range.start).min());
+         Some(People {
+-            vertex: *ids.iter().min()?,
++            vertex: bound.map_or(first, |i| i.min(first)),
+             triangle: part.first,
+         })
+     }
+@@ -140,6 +147,17 @@ impl Moves {
+ /// Bring the hair of everybody to the end. Parts keep their numbers.
+ pub(crate) fn gather(scene: &mut Scene) {
+     let mut hair: Vec<(usize, Range<u32>)> = vec![];
++    // Round threads share one specular value. For a replaced head, keep
++    // the large native groom in that format. Any other fibres with a
++    // different reflectance stay as their original triangles.
++    let groom = scene.parts.iter().find(|p| {
++        p.layer == Some(Layer::Hair) && p.name.starts_with("Nobody | ") && !p.lent && !p.spare
++    });
++    let preferred = groom.map(|p| {
++        scene.vertices[scene.indices[3 * p.first as usize] as usize]
++            .normal
++            .w
++    });
+     let mut specular = 0.;
+     for (i, part) in scene.parts.iter().enumerate() {
+         if part.layer != Some(Layer::Hair) || part.spare || part.lent {
+@@ -149,11 +167,16 @@ pub(crate) fn gather(scene: &mut Scene) {
+         let Some(points) = tubes(ids) else { continue };
+         let own = &scene.vertices[points.start as usize..points.end as usize];
+         if hair.is_empty() {
+-            specular = own[0].normal.w;
++            specular = preferred.unwrap_or(own[0].normal.w);
+         }
+-        // Only what the card can tell from its colour and roughness alone.
++        // The native groom also supplies signed per-ring pigments. Other
++        // hair must still be representable by colour and roughness alone.
++        let native = part.name.starts_with("Nobody | ");
+         let plain = |v: &Vertex| {
+-            v.uv == Vec4::new(0., 0., -1., 0.) && v.color.w == 0. && v.normal.w == specular
++            let pigment = native && v.uv.is_finite() && v.uv.z == -1. && v.uv.w == 0.;
++            (pigment || v.uv == Vec4::new(0., 0., -1., 0.))
++                && v.color.w == 0.
++                && v.normal.w == specular
+         };
+         if hair.last().is_none_or(|h| h.1.end <= points.start) && own.iter().all(plain) {
+             hair.push((i, points));
+diff --git a/src/scene/nobody.rs b/src/scene/nobody.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba4f11a5e9716a1a462e236bb45eea93c4d0f0f0
+--- /dev/null
++++ b/src/scene/nobody.rs
+@@ -0,0 +1,508 @@
++//! Fit the original native generator's face and fibres to a resident's body.
++//! Local coordinates stay in metres. EnglandRPG supplies the walk, clothing,
++//! skinning, gravity and placement, including the head's bone transform.
++mod groom;
++mod material;
++mod neck;
++mod seam;
++mod strip;
++
++use super::{Capacity, Kind, Part, Scene, Vertex, next_map};
++use crate::nvidia::layers::Layer;
++use anyhow::{Context, Result, ensure};
++use glam::{Vec3, Vec4};
++use std::{
++    fs::File,
++    io::{Read, Seek, SeekFrom},
++    path::Path,
++};
++
++const VERTICES: usize = 12_000_000;
++const INDICES: usize = 24_000_000 * 3;
++type Point = [f32; 13];
++
++pub(super) struct Model<'a, R> {
++    path: &'a Path,
++    file: R,
++    meshes: Vec<Mesh>,
++}
++
++#[derive(Clone, Copy)]
++struct Mesh {
++    material: u32,
++    vertices: usize,
++    indices: usize,
++}
++
++impl Mesh {
++    fn layer(&self) -> Layer {
++        match self.material {
++            1 | 8 => Layer::Skin,
++            2 | 5 => Layer::Eyes,
++            3 => Layer::Hair,
++            _ => Layer::Other,
++        }
++    }
++
++    fn vertex(&self, p: Point, ear: Vec3, chart: f32, lining: bool) -> Result<Vertex> {
++        let [x, y, z, nx, ny, nz, u, v, r, g, b, roughness, specular] = p;
++        // Both points and normals go from Y-up to Z-up with no reflection.
++        let normal = Vec3::new(nx, -nz, ny);
++        ensure!(
++            p.iter().all(|v| v.is_finite())
++                && x.abs().max(y.abs()).max(z.abs()) <= 1.
++                && (0.98..1.02).contains(&normal.length_squared())
++                && p[8..].iter().all(|v| (0.0..=1.0).contains(v)),
++            "invalid Nobody vertex for material {}: {p:?}",
++            self.material
++        );
++        let local = ear + Vec3::new(x, -z, y);
++        let mut vertex = Vertex {
++            position: local.extend(roughness),
++            normal: normal.extend(specular),
++            color: Vec4::new(r, g, b, 0.),
++            uv: Vec4::new(u, v, -1., 0.),
++        };
++        match self.material {
++            1 => {
++                // Uncharted skin on the inner lid. Match the packing of
++                // the resident's head in tools/people/skin.py.
++                let q = |x: f32, shift: f32, scale: f32, limit: f32| {
++                    ((x * 1000. + shift) * scale)
++                        .round_ties_even()
++                        .clamp(0., limit) as u32
++                };
++                let x = q(local.x, 1024., 32., 65535.);
++                let y = q(local.z, 64., 32., 65535.);
++                let z = q(-local.y, 512., 16., 16383.);
++                vertex.uv.x = (x | ((y & 255) << 16)) as f32;
++                vertex.uv.y = (z | (2 << 14) | ((y >> 8) << 16)) as f32;
++            }
++            // The two fibre pigment coefficients stay in UV.xy, even
++            // when the renderer packs triangles into round threads.
++            3 => {}
++            2 => vertex.uv = Vec4::new(if lining { -2. } else { -1. }, 0., -1., 0.),
++            5 => {
++                vertex.position.w = 0.;
++                vertex.normal.w = 0.;
++                vertex.color = Vec4::ZERO;
++                // Keep the eye light in head space, independent of stature.
++                vertex.uv = Vec4::new(y, roughness * roughness, -2., 1.336);
++            }
++            8 => {
++                vertex.uv.z = chart;
++                vertex.color = Vec4::new(1., 1., 1., 0.);
++                vertex.position.w = 1.;
++            }
++            _ => {}
++        }
++        Ok(vertex)
++    }
++
++    fn read(
++        self,
++        file: &mut impl Read,
++        vertices: &mut Vec<Vertex>,
++        indices: &mut Vec<u32>,
++        ear: Vec3,
++        chart: f32,
++        lining: bool,
++    ) -> Result<()> {
++        let base = u32::try_from(vertices.len())?;
++        let mut block = vec![[0.; 13]; 4096];
++        let mut left = self.vertices;
++        while left > 0 {
++            let count = block.len().min(left);
++            file.read_exact(bytemuck::cast_slice_mut(&mut block[..count]))?;
++            for &p in &block[..count] {
++                vertices.push(self.vertex(p, ear, chart, lining)?);
++            }
++            left -= count;
++        }
++        let at = indices.len();
++        indices.resize(at + self.indices, 0);
++        let ids = &mut indices[at..];
++        file.read_exact(bytemuck::cast_slice_mut(ids))?;
++        crate::bulk::each(ids, |_, piece| {
++            for id in piece {
++                ensure!((*id as usize) < self.vertices, "invalid Nobody index");
++                *id += base;
++            }
++            Ok(())
++        })?;
++        Ok(())
++    }
++}
++
++fn word(r: &mut impl Read) -> Result<u32> {
++    let mut data = [0u8; 4];
++    r.read_exact(&mut data)?;
++    Ok(u32::from_le_bytes(data))
++}
++
++fn header(file: &mut impl Read) -> Result<Mesh> {
++    Ok(Mesh {
++        material: word(file)?,
++        vertices: word(file)? as usize,
++        indices: word(file)? as usize,
++    })
++}
++
++pub(super) fn open<'a>(path: &'a Path, room: &mut Capacity) -> Result<Model<'a, File>> {
++    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
++    let model =
++        Model::inspect(path, file, room).with_context(|| format!("reading {}", path.display()))?;
++    let bytes = std::fs::metadata(path.with_extension("skin"))
++        .with_context(|| format!("no skin chart for {}", path.display()))?
++        .len();
++    ensure!(
++        (24..=16 + 8 * 8192 * 8192).contains(&bytes),
++        "Nobody skin size"
++    );
++    room.map_words = next_map(room.map_words) + 2 + (bytes as usize - 16) / 4;
++    Ok(model)
++}
++
++impl<'a, R: Read + Seek> Model<'a, R> {
++    // Inspect all spans before allocating the large shared landscape buffers.
++    fn inspect(path: &'a Path, mut file: R, room: &mut Capacity) -> Result<Self> {
++        let mut magic = [0; 8];
++        file.read_exact(&mut magic)?;
++        ensure!(&magic == b"NOBODY01", "wrong Nobody file version");
++        let count = word(&mut file)?;
++        ensure!((1..=4096).contains(&count), "invalid Nobody mesh count");
++        let mut meshes = Vec::new();
++        let (mut points, mut corners) = (0, 0);
++        for k in 0..count {
++            let mesh = header(&mut file)?;
++            let Mesh {
++                material,
++                vertices,
++                indices,
++            } = mesh;
++            ensure!(
++                if k == 0 {
++                    material == 8
++                } else {
++                    matches!(material, 1 | 2 | 3 | 5 | 6)
++                },
++                "--nobody expects a head export, got material {material} in mesh {k}"
++            );
++            points += vertices;
++            corners += indices;
++            ensure!(
++                vertices >= 3
++                    && indices > 0
++                    && indices.is_multiple_of(3)
++                    && points <= VERTICES
++                    && corners <= INDICES,
++                "invalid Nobody mesh or geometry budget exceeded"
++            );
++            meshes.push(mesh);
++            file.seek(SeekFrom::Current(
++                (size_of::<Point>() * vertices + 4 * indices) as i64,
++            ))?;
++        }
++        ensure!(
++            file.stream_position()? == file.seek(SeekFrom::End(0))?,
++            "wrong Nobody file length"
++        );
++        file.seek(SeekFrom::Start(12))?;
++        room.vertices += points;
++        room.indices += corners;
++        Ok(Self { path, file, meshes })
++    }
++
++    fn read_mesh(
++        &mut self,
++        k: usize,
++        vertices: &mut Vec<Vertex>,
++        indices: &mut Vec<u32>,
++        ear: Vec3,
++        chart: f32,
++    ) -> Result<()> {
++        let mesh = self.meshes[k];
++        self.file.seek(SeekFrom::Current(12))?;
++        // An eyeball precedes its cornea. The other wet surfaces are the
++        // two menisci at the lid margins and are optically distinct.
++        let lining = mesh.material == 2 && self.meshes.get(k + 1).is_none_or(|m| m.material != 5);
++        mesh.read(&mut self.file, vertices, indices, ear, chart, lining)
++            .with_context(|| format!("Nobody mesh {k}"))
++    }
++
++    pub(super) fn fit(mut self, scene: &mut Scene, actor: usize) -> Result<()> {
++        let man = scene
++            .actors
++            .get(actor)
++            .context("Nobody needs a fitted, animated resident")?;
++        let stature = man.walk.stature;
++        let ear = neck::ear(stature);
++        let cut = neck::cut(stature);
++        let chart = material::append(&self.path.with_extension("skin"), &mut scene.maps)?;
++        let (mut skin, mut faces) = (
++            Vec::with_capacity(self.meshes[0].vertices),
++            Vec::with_capacity(self.meshes[0].indices),
++        );
++        self.read_mesh(0, &mut skin, &mut faces, ear, chart)?;
++        let throat = neck::clip(&mut skin, &mut faces, cut)?;
++        strip::strip(scene, actor)?;
++        // Only the exposed part of the resident's skin can reach the jaw.
++        // Do not disturb the body surfaces under the fitted layers.
++        let body = scene
++            .parts
++            .iter()
++            .position(|p| {
++                p.actor == actor && p.kind == Kind::Skinned && p.layer == Some(Layer::Skin)
++            })
++            .context("resident has no skin")?;
++        let part = &mut scene.parts[body];
++        let at = part.first as usize * 3;
++        let end = at + part.count as usize * 3;
++        let used = seam::trim(
++            &mut scene.vertices,
++            &mut scene.indices[at..end],
++            &throat,
++            &scene.maps,
++        )?;
++        ensure!(
++            used > 0 && used.is_multiple_of(3) && at + used <= end,
++            "invalid resident neck"
++        );
++        let removed = part.count - (used / 3) as u32;
++        part.count -= removed;
++        scene.indices.drain(at + used..end);
++        for part in &mut scene.parts[body + 1..] {
++            part.first -= removed;
++        }
++
++        let first = scene.parts.len();
++        let start = scene.vertices.len();
++        let offset = scene.indices.len();
++        scene.vertices.extend(skin);
++        scene
++            .indices
++            .extend(faces.iter().map(|&i| i + start as u32));
++        for k in 0..self.meshes.len() {
++            let (base, at) = if k == 0 {
++                (start, offset)
++            } else {
++                let base = scene.vertices.len();
++                let at = scene.indices.len();
++                self.read_mesh(k, &mut scene.vertices, &mut scene.indices, ear, chart)?;
++                (base, at)
++            };
++            let mesh = self.meshes[k];
++            let layer = mesh.layer();
++            if layer == Layer::Hair {
++                // Below the end of the resident's throat blend the follicles
++                // use the same neck weights as their underlying skin.
++                let split = groom::crop(scene, base, at, cut, 1.545 + stature)?;
++                let runs = [
++                    (at..split, Kind::Head, "head"),
++                    (split..scene.indices.len(), Kind::Skinned, "neck"),
++                ];
++                for (run, kind, region) in runs {
++                    if !run.is_empty() {
++                        let name = format!("Nobody | {} | {k} {region}", layer.name());
++                        let mut part = Part::new(&name, run.start / 3, run.len() / 3, kind);
++                        part.layer = Some(layer);
++                        scene.parts.push(part);
++                    }
++                }
++                continue;
++            }
++            let count = (scene.indices.len() - at) / 3;
++            if count == 0 {
++                continue;
++            }
++            // Cornea rays must resolve the pigment in the same optical object.
++            if mesh.material == 5 {
++                ensure!(self.meshes[k - 1].material == 2, "cornea without eye");
++                scene.parts.last_mut().unwrap().count += count as u32;
++            } else {
++                let name = format!("Nobody | {} | {k}", layer.name());
++                let mut part = Part::new(&name, at / 3, count, Kind::Head);
++                part.layer = Some(layer);
++                scene.parts.push(part);
++            }
++        }
++        strip::bind(scene, actor, first)?;
++        if !scene.wind.is_empty() {
++            scene.wind.resize(scene.vertices.len(), 0);
++        }
++        eprintln!(
++            "Nobody: {} source meshes, {} fitted vertices, {} triangles, ear {:?}, seam {} points, map {}",
++            self.meshes.len(),
++            scene.vertices.len() - start,
++            (scene.indices.len() - offset) / 3,
++            ear,
++            throat.len(),
++            chart
++        );
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::Cursor;
++
++    fn data(materials: &[u32]) -> Vec<u8> {
++        let mut out = b"NOBODY01".to_vec();
++        out.extend((materials.len() as u32).to_le_bytes());
++        for &m in materials {
++            out.extend(bytemuck::bytes_of(&[m, 3, 3]));
++            for [x, y] in [[0., -0.1], [0.1, -0.1], [0., 0.05]] {
++                let p: Point = [
++                    x, y, 0.025, 0., 0., 1., 0.5, 0.2, 0.3, 0.1, 0.05, 0.4, 0.028,
++                ];
++                out.extend(bytemuck::bytes_of(&p));
++            }
++            out.extend(bytemuck::bytes_of(&[0u32, 1, 2]));
++        }
++        out
++    }
++
++    fn parse(bytes: Vec<u8>) -> Result<(Vec<Vertex>, Vec<u32>)> {
++        let mut room = Capacity::default();
++        let mut model = Model::inspect(Path::new("head.nobody"), Cursor::new(bytes), &mut room)?;
++        let (mut vertices, mut indices) = (vec![], vec![]);
++        for k in 0..model.meshes.len() {
++            model.read_mesh(k, &mut vertices, &mut indices, Vec3::Z, 128.)?;
++        }
++        assert_eq!(room.vertices, vertices.len());
++        assert_eq!(room.indices, indices.len());
++        Ok((vertices, indices))
++    }
++
++    #[test]
++    fn preserves_local_shape_topology_materials_and_optical_interfaces() {
++        let (v, ids) = parse(data(&[8, 2, 5, 2, 3])).unwrap();
++        assert_eq!(ids, (0..15).collect::<Vec<u32>>());
++        assert_eq!(v[0].position, Vec4::new(0., -0.025, 0.9, 1.));
++        assert_eq!(v[0].normal, Vec4::new(0., -1., 0., 0.028));
++        assert_eq!(v[0].uv, Vec4::new(0.5, 0.2, 128., 0.));
++        assert_eq!(v[3].uv, Vec4::new(-1., 0., -1., 0.));
++        assert_eq!(v[6].uv, Vec4::new(-0.1, 0.4 * 0.4, -2., 1.336));
++        assert_eq!(v[9].uv, Vec4::new(-2., 0., -1., 0.));
++        assert_eq!(v[12].uv, Vec4::new(0.5, 0.2, -1., 0.));
++    }
++
++    #[test]
++    fn rejects_damaged_files_and_separate_garments() {
++        let bytes = data(&[8]);
++        for (at, value) in [
++            (0, 0),
++            (8, 0),
++            (12, 9),
++            (16, u32::MAX),
++            (20, 4),
++            (24, f32::NAN.to_bits()),
++            (bytes.len() - 4, 3),
++        ] {
++            let mut bad = bytes.clone();
++            bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
++            assert!(parse(bad).is_err());
++        }
++        for len in [0, 11, bytes.len() - 1] {
++            assert!(parse(bytes[..len].to_vec()).is_err());
++        }
++        let mut bad = bytes;
++        bad.push(0);
++        assert!(parse(bad).is_err());
++        assert!(parse(data(&[8, 4])).is_err());
++    }
++
++    #[test]
++    #[ignore = "requires ENGLANDRPG_NOBODY and ENGLANDRPG_RESIDENT"]
++    fn native_head_on_prepared_resident() -> Result<()> {
++        use crate::scene::{hair, resident};
++        let path = std::env::var_os("ENGLANDRPG_NOBODY").context("ENGLANDRPG_NOBODY")?;
++        let male = std::env::var_os("ENGLANDRPG_RESIDENT").context("ENGLANDRPG_RESIDENT")?;
++        let mut room = Capacity::default();
++        let resident = resident::Outfit::open(Path::new(&male), false, &mut room, None)?;
++        let model = open(Path::new(&path), &mut room)?;
++        let mut scene = Scene::load(Path::new("fixtures/room/room.json"))?;
++        resident.append(&mut scene, 0, [false; 2])?;
++        let clothes = scene.worn_by(0);
++        let cloth = |s: &Scene| {
++            s.actors[0]
++                .pieces
++                .iter()
++                .filter(|p| p.cloth.is_some())
++                .count()
++        };
++        let patterns = cloth(&scene);
++        ensure!(patterns > 0, "outfit needs a cloth pattern");
++        model.fit(&mut scene, 0)?;
++        seam::verify(&scene, 0)?;
++        hair::gather(&mut scene);
++        scene.validate()?;
++        ensure!(
++            scene.worn_by(0) == clothes && cloth(&scene) == patterns,
++            "garment changed"
++        );
++        let first = scene.people().context("missing person")?.vertex;
++        ensure!(
++            scene.actors[0]
++                .pieces
++                .iter()
++                .all(|p| p.range.start >= first),
++            "invalid first body vertex"
++        );
++        ensure!(
++            scene
++                .parts
++                .iter()
++                .any(|p| p.name.starts_with("Nobody | ") && p.kind == Kind::Skinned),
++            "no skinned head"
++        );
++        ensure!(
++            scene.parts.iter().any(|p| p.name.starts_with("Nobody | ")
++                && p.kind == Kind::Head
++                && p.layer == Some(Layer::Hair)),
++            "no moving hair"
++        );
++        let tail = scene.hair.as_ref().context("no eligible round fibres")?;
++        let mut moving = [false; 2];
++        for (i, _) in &tail.locks {
++            let p = &scene.parts[*i];
++            if p.name.starts_with("Nobody | ") {
++                moving[usize::from(p.kind == Kind::Skinned)] = true;
++            }
++        }
++        ensure!(moving == [true, true], "missing head or neck fibres");
++        let ear = neck::ear(scene.actors[0].walk.stature);
++        let head = scene
++            .parts
++            .iter()
++            .position(|p| p.name.starts_with("Nobody | ") && p.kind == Kind::Head)
++            .context("no head bone")?;
++        let mut positions = vec![];
++        for wind in [0.315, 2.67] {
++            let pose = scene.pose(crate::motion::Time {
++                wind,
++                ..Default::default()
++            })?;
++            let at = pose.transforms[head].transform_point3(ear);
++            ensure!(at.is_finite(), "invalid head pose");
++            for (i, p) in scene.parts.iter().enumerate() {
++                if p.kind == Kind::Head && p.name.starts_with("Nobody | ") {
++                    ensure!(
++                        pose.transforms[i] == pose.transforms[head],
++                        "detached head part"
++                    );
++                }
++            }
++            eprintln!("Ear midpoint at {wind}s: {at:?}");
++            positions.push(at);
++        }
++        ensure!(
++            positions[0].distance(positions[1]) > 0.1,
++            "head did not follow walk"
++        );
++        eprintln!("{} cloth patterns and {:?} retained", patterns, clothes);
++        Ok(())
++    }
++}
+diff --git a/src/scene/nobody/groom.rs b/src/scene/nobody/groom.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..793997d9e5567d850e8e97aeadad052df0c93044
+--- /dev/null
++++ b/src/scene/nobody/groom.rs
+@@ -0,0 +1,152 @@
++//! Keep complete fibres rooted on the retained part of the head. A beard
++//! tip can hang below the neck seam, and a clipped fibre can point up.
++use crate::scene::{
++    Scene,
++    hair::{RING, TUBE},
++};
++use anyhow::{Result, ensure};
++
++/// The C++ emitter writes one root ring followed by one more ring per
++/// segment. Keep the rigid strands first, then those that follow the neck.
++/// Return the absolute index offset where the second group begins.
++pub(super) fn crop(
++    scene: &mut Scene,
++    vertex: usize,
++    index: usize,
++    cut: f32,
++    throat: f32,
++) -> Result<usize> {
++    let (points, ids) = (&mut scene.vertices, &mut scene.indices);
++    ensure!(
++        cut.is_finite()
++            && throat.is_finite()
++            && vertex <= points.len()
++            && points.len() <= u32::MAX as usize
++            && index <= ids.len()
++            && (ids.len() - index).is_multiple_of(TUBE.len()),
++        "invalid Nobody fibre range"
++    );
++    let mut next = vertex;
++    let (mut dst, mut face) = (vertex, index);
++    // Only the low fibres need scratch storage. One ring offset records
++    // the entire 18-index strip between a pair of consecutive rings.
++    let mut low = Vec::new();
++    let mut offsets = Vec::new();
++    let mut root = f32::NEG_INFINITY;
++    let mut removed = 0;
++    let mut following = 0;
++    for i in (index..ids.len()).step_by(TUBE.len()) {
++        let start = ids[i] as usize;
++        let end = start + 2 * RING;
++        ensure!(
++            end <= points.len()
++                && (start == next || (i != index && start + RING == next))
++                && ids[i..i + TUBE.len()]
++                    .iter()
++                    .zip(TUBE)
++                    .all(|(&v, k)| v == start as u32 + k),
++            "broken Nobody fibre"
++        );
++        if start == next {
++            // The attachment is the centre of the root, not a corner of
++            // its triangular section. Test it once for the entire strand.
++            root = points[start..start + RING]
++                .iter()
++                .map(|p| p.position.z)
++                .sum::<f32>()
++                / RING as f32;
++            removed += usize::from(root < cut);
++            following += usize::from(root >= cut && root < throat);
++        }
++        if root >= cut && root < throat {
++            offsets.push((low.len() - (next - start)) as u32);
++            low.extend_from_slice(&points[next..end]);
++        } else if root >= cut {
++            if dst != next {
++                points.copy_within(next..end, dst);
++                let base = (start - (next - dst)) as u32;
++                for (v, k) in ids[face..face + TUBE.len()].iter_mut().zip(TUBE) {
++                    *v = base + k;
++                }
++            }
++            dst += end - next;
++            face += TUBE.len();
++        }
++        next = end;
++    }
++    ensure!(next == points.len(), "unused Nobody fibre vertices");
++    points.truncate(dst);
++    ids.truncate(face);
++    points.append(&mut low);
++    for offset in offsets {
++        ids.extend(TUBE.map(|k| dst as u32 + offset + k));
++    }
++    eprintln!("Nobody: removed {removed} fibres below the seam, {following} follow the neck");
++    Ok(face)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::scene::Vertex;
++    use bytemuck::Zeroable;
++    use glam::Vec4;
++
++    fn strand(scene: &mut Scene, heights: &[f32]) {
++        for (i, &height) in heights.iter().enumerate() {
++            let first = scene.vertices.len() as u32;
++            if i > 0 {
++                scene.indices.extend(TUBE.map(|k| first - RING as u32 + k));
++            }
++            for dz in [-0.002, 0.001, 0.001] {
++                let mut v = Vertex::zeroed();
++                v.position = Vec4::new(0., 0., height + dz, 0.4);
++                scene.vertices.push(v);
++            }
++        }
++    }
++
++    #[test]
++    fn keeps_whole_beard_tips_and_rebases_after_removed_roots() {
++        let mut scene = Scene::empty();
++        scene.vertices.resize(4, Vertex::zeroed());
++        scene.indices.extend([2, 1, 3]);
++        strand(&mut scene, &[1.025, 1.4]);
++        strand(&mut scene, &[1.1, 0.8]);
++        strand(&mut scene, &[0.8, 1.1, 1.2]);
++        strand(&mut scene, &[1.001, 0.9, 0.7]);
++        strand(&mut scene, &[1.2, 0.8, 0.6]);
++        strand(&mut scene, &[0.2, 0.1]);
++        let mut expected = Scene::empty();
++        expected.vertices.resize(4, Vertex::zeroed());
++        expected.indices.extend([2, 1, 3]);
++        strand(&mut expected, &[1.1, 0.8]);
++        strand(&mut expected, &[1.2, 0.8, 0.6]);
++        let split = expected.indices.len();
++        strand(&mut expected, &[1.025, 1.4]);
++        strand(&mut expected, &[1.001, 0.9, 0.7]);
++        assert_eq!(crop(&mut scene, 4, 3, 1., 1.05).unwrap(), split);
++        assert_eq!(scene.indices, expected.indices);
++        assert_eq!(
++            bytemuck::cast_slice::<_, u8>(&scene.vertices),
++            bytemuck::cast_slice::<_, u8>(&expected.vertices)
++        );
++        assert_eq!(
++            crop(&mut scene, 4, 3, 1., 1.).unwrap(),
++            expected.indices.len()
++        );
++        assert_eq!(crop(&mut scene, 4, 3, 1., 1.5).unwrap(), 3);
++        assert_eq!(scene.indices, expected.indices);
++        assert_eq!(crop(&mut scene, 4, 3, 2., 2.).unwrap(), 3);
++        assert_eq!(scene.vertices.len(), 4);
++        assert_eq!(scene.indices, [2, 1, 3]);
++    }
++
++    #[test]
++    fn rejects_broken_tubes_even_if_the_root_is_below_the_cut() {
++        let mut scene = Scene::empty();
++        strand(&mut scene, &[0.5, 0.7]);
++        scene.indices[3] += 1;
++        assert!(crop(&mut scene, 0, 0, 1., 1.05).is_err());
++    }
++}
+diff --git a/src/scene/nobody/material.rs b/src/scene/nobody/material.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..30a447cd6be194c95f30b767ce685b8859afffda
+--- /dev/null
++++ b/src/scene/nobody/material.rs
+@@ -0,0 +1,91 @@
++//! Nobody's two RGBA8 planes match a folded V01 record. Keep the chart and
++//! vertex UVs intact, including the original orientation of the normal map.
++use crate::scene::{fold::FOLDED, map_address, resident, surface_table};
++use anyhow::{Context, Result, ensure};
++use std::{fs::File, io::Read, path::Path};
++
++pub(super) fn append(path: &Path, maps: &mut Vec<u32>) -> Result<f32> {
++    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
++    let bytes = file.metadata()?.len();
++    read(file, bytes, maps).with_context(|| format!("reading {}", path.display()))
++}
++
++fn read(mut file: impl Read, bytes: u64, maps: &mut Vec<u32>) -> Result<f32> {
++    let mut header = [0; 16];
++    file.read_exact(&mut header)?;
++    ensure!(&header[..8] == b"NBSKIN01", "unknown Nobody skin format");
++    let width = u32::from_le_bytes(header[8..12].try_into().unwrap());
++    let height = u32::from_le_bytes(header[12..16].try_into().unwrap());
++    ensure!(
++        (1..=8192).contains(&width) && (1..=8192).contains(&height),
++        "invalid Nobody skin dimensions"
++    );
++    // skin_surface.glsl recognises this layout even on smaller maps.
++    ensure!(width == height, "Nobody skin must be a square chart");
++    let words = 2 * width as usize * height as usize;
++    ensure!(bytes == 16 + words as u64 * 4, "wrong Nobody skin size");
++    ensure!(
++        super::super::next_map(maps.len()) + 2 + words <= surface_table::MAX_WORDS,
++        "Nobody skin exceeds material budget"
++    );
++    let at = resident::place_with(maps, |maps| {
++        maps.try_reserve_exact(2 + words)?;
++        maps.extend([width | FOLDED, height]);
++        let start = maps.len();
++        maps.resize(start + words, 0);
++        // sRGB + perceptual roughness followed by tangent normal + film/oil,
++        // with the first row at v=0. The renderer builds the mip chain.
++        file.read_exact(bytemuck::cast_slice_mut(&mut maps[start..]))?;
++        Ok(())
++    })?;
++    map_address(at)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn chart() -> Vec<u8> {
++        let mut data = b"NBSKIN01".to_vec();
++        data.extend(2u32.to_le_bytes());
++        data.extend(2u32.to_le_bytes());
++        data.extend([90, 8, 35, 110, 148, 144, 63, 210]);
++        data.extend([90, 8, 35, 110, 148, 144, 63, 210]);
++        data.extend([128, 128, 255, 25, 130, 126, 252, 150]);
++        data.extend([128, 128, 255, 25, 130, 126, 252, 150]);
++        data
++    }
++
++    #[test]
++    fn keep_texels_and_share_aligned_records() {
++        let data = chart();
++        let mut maps = vec![0];
++        let at = read(&data[..], data.len() as u64, &mut maps).unwrap();
++        assert_eq!(at, 0.);
++        assert_eq!(&maps[..2], &[2 | FOLDED, 2]);
++        assert_eq!(bytemuck::cast_slice::<_, u8>(&maps[2..]), &data[16..]);
++        let mut changed = data.clone();
++        changed[47] = 210;
++        let other = read(&changed[..], changed.len() as u64, &mut maps).unwrap();
++        assert_eq!(other, 16.);
++        let words = maps.len();
++        assert_eq!(read(&data[..], data.len() as u64, &mut maps).unwrap(), at);
++        assert_eq!(maps.len(), words);
++        assert_eq!(maps.last().unwrap().to_le_bytes()[3], 210);
++    }
++
++    #[test]
++    fn reject_bad_header_size_and_dimensions_before_allocating() {
++        let data = chart();
++        let mut maps = vec![0];
++        for (offset, value) in [(0, 0u32), (8, 0), (12, 8193), (8, 3)] {
++            let mut bad = data.clone();
++            bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
++            assert!(read(&bad[..], bad.len() as u64, &mut maps).is_err());
++        }
++        for len in [0, 15, 47, 49] {
++            assert!(read(&data[..], len, &mut maps).is_err());
++        }
++        assert_eq!(maps, [0]);
++    }
++}
+diff --git a/src/scene/nobody/neck.rs b/src/scene/nobody/neck.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff3df4e961c0833cd157332ef2b5e42095d226e2
+--- /dev/null
++++ b/src/scene/nobody/neck.rs
+@@ -0,0 +1,212 @@
++//! Cut the bust under the jaw. The two sides of the skin chart meet at
++//! the nape. Keep both sets of UVs on the head, but give the body a
++//! single closed contour, in the same local metres as the resident.
++use super::Vertex;
++use anyhow::{Context, Result, ensure};
++use glam::Vec3;
++use std::collections::HashMap;
++
++pub(super) fn ear(stature: f32) -> Vec3 {
++    Vec3::new(0., -0.008, 1.612 + stature)
++}
++
++pub(super) fn cut(stature: f32) -> f32 {
++    ear(stature).z - 0.120
++}
++
++fn intersect(a: Vertex, b: Vertex, z: f32) -> Vertex {
++    let t = (a.position.z - z) / (a.position.z - b.position.z);
++    let mut position = a.position.lerp(b.position, t);
++    position.z = z;
++    let n = a.normal.lerp(b.normal, t);
++    let mut uv = a.uv.lerp(b.uv, t);
++    uv.z = a.uv.z;
++    uv.w = a.uv.w;
++    Vertex {
++        position,
++        normal: n.truncate().normalize_or_zero().extend(n.w),
++        color: a.color.lerp(b.color, t),
++        uv,
++    }
++}
++
++// Match by exact XY at the fixed height. Evaluate every crossing from
++// the upper end of the edge, even on the other side of the chart.
++fn key(v: Vertex) -> [u32; 2] {
++    [v.position.x, v.position.y].map(|x| if x == 0. { 0 } else { x.to_bits() })
++}
++
++/// Clip local triangle indices, retaining source winding, then walk the
++/// exposed edges in counterclockwise order as seen from above.
++pub(super) fn clip(
++    vertices: &mut Vec<Vertex>,
++    indices: &mut Vec<u32>,
++    z: f32,
++) -> Result<Vec<Vertex>> {
++    ensure!(
++        z.is_finite()
++            && indices.len().is_multiple_of(3)
++            && indices.iter().all(|&i| (i as usize) < vertices.len()),
++        "invalid Nobody head triangle range"
++    );
++    let mut crossings = HashMap::new();
++    let mut edges = HashMap::new();
++    let mut first = None;
++    let mut kept = Vec::with_capacity(indices.len());
++    for face in indices.chunks_exact(3) {
++        let mut polygon = [0; 4];
++        let mut count = 0;
++        for k in 0..3 {
++            let (i, j) = (face[k], face[(k + 1) % 3]);
++            let (a, b) = (vertices[i as usize], vertices[j as usize]);
++            if a.position.z >= z {
++                polygon[count] = i;
++                count += 1;
++            }
++            if (a.position.z > z && b.position.z < z) || (a.position.z < z && b.position.z > z) {
++                let edge = if a.position.z > z { (i, j) } else { (j, i) };
++                polygon[count] = *crossings.entry(edge).or_insert_with(|| {
++                    let v = intersect(vertices[edge.0 as usize], vertices[edge.1 as usize], z);
++                    vertices.push(v);
++                    (vertices.len() - 1) as u32
++                });
++                count += 1;
++            }
++        }
++        if count < 3 {
++            continue;
++        }
++        kept.extend_from_slice(&polygon[..3]);
++        if count == 4 {
++            kept.extend([polygon[0], polygon[2], polygon[3]]);
++        }
++        for i in 0..count {
++            let v = vertices[polygon[i] as usize];
++            if v.position.z == z {
++                let w = vertices[polygon[(i + 1) % count] as usize];
++                if w.position.z == z && key(v) != key(w) {
++                    first.get_or_insert(key(v));
++                    ensure!(
++                        edges.insert(key(v), (v, key(w))).is_none(),
++                        "branch in Nobody neck contour"
++                    );
++                }
++            }
++        }
++    }
++    let first = first.context("Nobody head does not reach the neck seam")?;
++    let mut current = first;
++    let mut ring = Vec::with_capacity(edges.len());
++    loop {
++        let (v, next) = edges.remove(&current).context("open Nobody neck contour")?;
++        ring.push(v);
++        current = next;
++        if current == first {
++            break;
++        }
++    }
++    ensure!(
++        edges.is_empty() && ring.len() >= 3,
++        "expected one Nobody neck contour"
++    );
++    let area = (0..ring.len())
++        .map(|i| {
++            let a = ring[i].position;
++            let b = ring[(i + 1) % ring.len()].position;
++            a.x * b.y - b.x * a.y
++        })
++        .sum::<f32>();
++    if area < 0. {
++        ring.reverse();
++    }
++
++    // Keep the original vertex order and omit unreferenced shoulders.
++    let mut remap = vec![u32::MAX; vertices.len()];
++    for &i in &kept {
++        remap[i as usize] = 0;
++    }
++    let mut dst = 0;
++    for (i, id) in remap.iter_mut().enumerate() {
++        if *id != u32::MAX {
++            vertices[dst] = vertices[i];
++            *id = dst as u32;
++            dst += 1;
++        }
++    }
++    vertices.truncate(dst);
++    for i in &mut kept {
++        *i = remap[*i as usize];
++    }
++    *indices = kept;
++    Ok(ring)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use glam::Vec4;
++
++    // Four sides, with the nape duplicated at U=0 and U=1.
++    fn tube() -> (Vec<Vertex>, Vec<u32>) {
++        let mut points = Vec::new();
++        let mut faces = Vec::new();
++        for (i, (x, y)) in [(1., 0.), (0., 1.), (-1., 0.), (0., -1.), (1., 0.)]
++            .into_iter()
++            .enumerate()
++        {
++            for z in [0., 1.] {
++                points.push(Vertex {
++                    position: Vec4::new(x, y, z, 0.5),
++                    normal: Vec4::new(x, y, 0., 0.02),
++                    color: Vec4::splat(z),
++                    uv: Vec4::new(i as f32 / 4., z, 73408., 0.),
++                });
++            }
++            if i < 4 {
++                let j = 2 * i as u32;
++                faces.extend([j, j + 2, j + 3, j, j + 3, j + 1]);
++            }
++        }
++        (points, faces)
++    }
++
++    #[test]
++    fn keep_chart_split_and_return_one_seam_in_surface_order() {
++        let (mut points, mut faces) = tube();
++        let contour = clip(&mut points, &mut faces, 0.25).unwrap();
++        assert_eq!(contour.len(), 8);
++        assert_eq!(points.len(), 5 + 9);
++        assert_eq!(faces.len(), 12 * 3);
++        for (i, v) in contour.iter().enumerate() {
++            let w = contour[(i + 1) % contour.len()];
++            assert!(v.position.x * w.position.y > w.position.x * v.position.y);
++            assert_eq!(v.position.z, 0.25);
++            assert_eq!(v.uv.y, 0.25);
++            assert_eq!(v.uv.z, 73408.);
++            assert_eq!(v.color, Vec4::splat(0.25));
++            assert!((v.normal.truncate().length() - 1.).abs() < 1e-6);
++            assert_eq!(v.normal.w, 0.02);
++        }
++        for u in [0., 1.] {
++            assert!(
++                points
++                    .iter()
++                    .any(|p| p.position == Vec4::new(1., 0., 0.25, 0.5) && p.uv.x == u)
++            );
++        }
++        for tri in faces.chunks_exact(3) {
++            let at = |k: usize| points[tri[k] as usize].position.truncate();
++            let n = (at(1) - at(0)).cross(at(2) - at(0));
++            assert!(n.dot(at(0)) > 0.);
++        }
++    }
++
++    #[test]
++    fn on_plane_endpoints_stay_unique_and_open_contours_fail() {
++        let (mut points, mut faces) = tube();
++        let contour = clip(&mut points, &mut faces, 0.).unwrap();
++        assert_eq!((points.len(), faces.len(), contour.len()), (10, 24, 4));
++        faces.truncate(18);
++        assert!(clip(&mut points, &mut faces, 0.5).is_err());
++    }
++}
+diff --git a/src/scene/nobody/seam.rs b/src/scene/nobody/seam.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..61feaf8e1057e32ec5874227be71809880e596c1
+--- /dev/null
++++ b/src/scene/nobody/seam.rs
+@@ -0,0 +1,442 @@
++//! Join the fitted resident's shoulders to the cut edge of the native head.
++//! Both sides of a chart boundary have the identical point and skin weights.
++mod skin;
++
++use crate::scene::Vertex;
++use anyhow::{Context, Result, ensure};
++use glam::{Vec2, Vec3, Vec4};
++use std::collections::{BTreeSet, HashMap};
++
++const ROWS: usize = 8;
++const COLS: usize = 240;
++
++// The original larynx turns back under the chin at the front, where the
++// resident is wider than the native neck. Join below that turn. Preserve
++// the short span to the back of the collar, where the shoulders rise.
++fn base_height(top: f32, y: f32) -> f32 {
++    let front = ((-y - 0.016) / 0.058).clamp(0., 1.);
++    top - 0.010 + 0.080 * y - 0.022 * front * front * (3. - 2. * front)
++}
++
++fn mix(a: Vertex, b: Vertex, t: f32) -> Vertex {
++    let n = a.normal.lerp(b.normal, t);
++    // The map address can be hundreds of millions of words. Do not
++    // multiply it by barycentric weights and risk rounding into a texel.
++    let uv = a.uv.lerp(b.uv, t);
++    Vertex {
++        position: a.position.lerp(b.position, t),
++        normal: n.truncate().normalize().extend(n.w),
++        color: a.color.lerp(b.color, t),
++        uv: Vec4::new(uv.x, uv.y, a.uv.z, a.uv.w),
++    }
++}
++
++fn xy(v: Vertex) -> Vec2 {
++    v.position.truncate().truncate()
++}
++
++/// The neck is star shaped about the vertical axis. Unwrap each cross
++/// section once. A UV split gives duplicate points at a chart edge.
++fn rim(mut vertices: Vec<Vertex>) -> Result<Vec<Vertex>> {
++    let angle = |v: &Vertex| xy(*v).to_angle();
++    vertices.sort_by(|a, b| angle(a).total_cmp(&angle(b)));
++    vertices.dedup_by(|a, b| a.position.truncate() == b.position.truncate());
++    ensure!(vertices.len() >= 3, "missing neck perimeter");
++    for (i, a) in vertices.iter().enumerate() {
++        let b = &vertices[(i + 1) % vertices.len()];
++        ensure!(
++            xy(*a).distance(xy(*b)) < 0.020 && xy(*a).dot(xy(*b)) > 0.,
++            "disconnected neck perimeter at {:?} and {:?}",
++            a.position,
++            b.position
++        );
++    }
++    Ok(vertices)
++}
++
++/// Find the intersection of a radial half-plane with a polygon edge.
++fn sample(row: &[Vertex], angle: f32) -> Vertex {
++    let i = row.partition_point(|v| xy(*v).to_angle() < angle);
++    let mut b = row[i % row.len()];
++    let a = row[(i + row.len() - 1) % row.len()];
++    // The native neck chart opens at the nape. Interpolate across the
++    // repeat boundary, never across the face in the middle of the atlas.
++    if a.uv.z >= 0. {
++        b.uv.x += (a.uv.x - b.uv.x).round();
++    }
++    let r = Vec2::from_angle(angle);
++    let u = r.perp_dot(xy(a));
++    let v = r.perp_dot(xy(b));
++    mix(a, b, (u / (u - v)).clamp(0., 1.))
++}
++
++/// Hermite profile tangent to both original neck surfaces. Limiting the
++/// tangent heights to half the span prevents a fold near the shoulders.
++fn profile(a: Vertex, b: Vertex, t: f32) -> Vertex {
++    let p = a.position.truncate();
++    let q = b.position.truncate();
++    let r = p.truncate().normalize().extend(0.);
++    let tangent = |v: Vertex| {
++        let n = v.normal.truncate();
++        let d = Vec3::Z * n.dot(r).max(0.01) - r * n.z;
++        d * (p.distance(q) / d.length()).min(1.5 * (q.z - p.z) / d.z)
++    };
++    let (d, e) = (tangent(a), tangent(b));
++    let h = t * t * (3. - 2. * t);
++    let point = p.lerp(q, h) + (d * (1. - t) - e * t) * t * (1. - t);
++    let mut v = mix(a, b, h);
++    v.position = point.extend(1.);
++    v
++}
++
++// Continue the native UVs along the throat. Below the cut the original
++// atlas covers about two UV units per metre. Traversing the chart by
++// distance retains the pores and normal field instead of stretching a
++// single row of samples into vertical stripes.
++fn chart(mut v: Vertex, source: Vertex, shoulder: Vertex, t: f32) -> Vertex {
++    let distance = v.position.truncate().distance(source.position.truncate());
++    v.uv = source.uv;
++    v.uv.y -= 2. * distance;
++    // The native skin already carries roughness in its atlas. Use the
++    // otherwise unit multiplier for its coverage and premultiply the
++    // resident's linear colour for exact interpolation across triangles.
++    let w = (t * 1.65).min(1.);
++    let w = w * w * (3. - 2. * w);
++    v.color = shoulder.color.lerp(source.color, w);
++    v.position.w = w;
++    v
++}
++
++// Match low-frequency reflectance on both sides of the join. Use uniform
++// angular sampling so the density of cut triangles does not bias the mean.
++// Keep the resident's own freckles, normal maps and material boundaries.
++fn match_skin(
++    vertices: &mut [Vertex],
++    ids: &[u32],
++    lower: &mut [Vertex],
++    upper: &[Vertex],
++    top: f32,
++) {
++    let mean = |ring: &[Vertex]| {
++        (0..COLS)
++            .map(|i| {
++                let angle = (i as f32 / COLS as f32 - 0.5) * std::f32::consts::TAU;
++                sample(ring, angle).color.truncate()
++            })
++            .sum::<Vec3>()
++            / COLS as f32
++    };
++    let gain = (mean(upper) / mean(lower).max(Vec3::splat(0.001)))
++        .clamp(Vec3::splat(0.4), Vec3::splat(1.6));
++    for v in lower {
++        v.color *= gain.extend(1.);
++    }
++    let mut seen = BTreeSet::new();
++    for &id in ids {
++        let v = &mut vertices[id as usize];
++        let p = v.position.truncate();
++        let depth = base_height(top, p.y) - p.z;
++        if depth < 0.15 && seen.insert(id) {
++            let t = ((depth - 0.012) / 0.138).clamp(0., 1.);
++            v.color *= gain.lerp(Vec3::ONE, t * t * (3. - 2. * t)).extend(1.);
++        }
++    }
++}
++
++/// Zip rings of different lengths, using each original boundary edge once.
++fn join(a: &[(f32, u32)], b: &[(f32, u32)], ids: &mut Vec<u32>) {
++    let (mut i, mut j) = (0, 0);
++    let mut left = a.last().unwrap().1;
++    let mut right = b.last().unwrap().1;
++    while i < a.len() || j < b.len() {
++        if j == b.len() || i < a.len() && a[i].0 < b[j].0 {
++            ids.extend([left, a[i].1, right]);
++            left = a[i].1;
++            i += 1;
++        } else {
++            ids.extend([left, b[j].1, right]);
++            right = b[j].1;
++            j += 1;
++        }
++    }
++}
++
++/// The returned prefix is the new index range, in the same skinned Piece.
++/// Reuse slots from the discarded face so all other Pieces retain their
++/// vertex ranges, including every fitted item of the resident's wardrobe.
++pub(in crate::scene) fn trim(
++    vertices: &mut [Vertex],
++    indices: &mut [u32],
++    neck: &[Vertex],
++    maps: &[u32],
++) -> Result<usize> {
++    let top = neck.first().context("missing native neck")?.position.z;
++    let height = |p: Vec4| p.z - base_height(top, p.y);
++    let mut free = BTreeSet::new();
++    for &i in indices.iter() {
++        let v = vertices.get(i as usize).context("invalid skin index")?;
++        if v.position.z > top + 0.050 {
++            free.insert(i);
++        }
++    }
++    let mut spare = free.into_iter();
++    let mut lower = vec![];
++    let mut output = Vec::with_capacity(indices.len());
++    let mut cuts = HashMap::new();
++    // Read the old mesh completely before reusing any of its slots.
++    let mut intersections = Vec::new();
++    let mut faces = vec![];
++    for tri in indices.as_chunks::<3>().0 {
++        let heights = tri.map(|i| height(vertices[i as usize].position));
++        if heights.iter().all(|&z| z <= 0.) {
++            output.extend(tri);
++        } else if heights.iter().any(|&z| z <= 0.) {
++            faces.push((*tri, heights));
++        }
++    }
++    for (tri, heights) in faces {
++        let mut face = Vec::with_capacity(4);
++        for i in 0..3 {
++            let j = (i + 1) % 3;
++            let (d, e) = (heights[i], heights[j]);
++            if d <= 0. {
++                face.push(tri[i]);
++                if d == 0. {
++                    lower.push(vertices[tri[i] as usize]);
++                }
++            }
++            if d * e >= 0. {
++                continue;
++            }
++            let (a, b, u, v) = if d < 0. {
++                (tri[i], tri[j], d, e)
++            } else {
++                (tri[j], tri[i], e, d)
++            };
++            let id = match cuts.get(&(a, b)) {
++                Some(&id) => id,
++                None => {
++                    let mut p = mix(vertices[a as usize], vertices[b as usize], u / (u - v));
++                    // Uncharted skin encodes integer rest coordinates.
++                    if p.uv.z < 0. {
++                        p = skin::plain(p, maps)?;
++                    }
++                    lower.push(p);
++                    let id = spare.next().context("no space for neck intersections")?;
++                    intersections.push((id, p));
++                    cuts.insert((a, b), id);
++                    id
++                }
++            };
++            face.push(id);
++        }
++        for i in 2..face.len() {
++            output.extend([face[0], face[i - 1], face[i]]);
++        }
++    }
++    for (id, p) in intersections {
++        vertices[id as usize] = p;
++    }
++    let plain = |points: Vec<Vertex>| -> Result<Vec<Vertex>> {
++        rim(points)?
++            .into_iter()
++            .map(|v| skin::plain(v, maps))
++            .collect()
++    };
++    let mut lower = plain(lower)?;
++    let upper = rim(neck.to_vec())?;
++    match_skin(vertices, &output, &mut lower, &plain(neck.to_vec())?, top);
++    ensure!(
++        lower.iter().all(|v| v.position.z < top),
++        "overlapping neck rims"
++    );
++    let mut rows = vec![
++        lower
++            .iter()
++            .map(|&a| chart(a, sample(&upper, xy(a).to_angle()), a, 0.))
++            .collect(),
++    ];
++    for j in 1..ROWS {
++        let mut row = Vec::with_capacity(COLS);
++        for i in 0..COLS {
++            let angle = (i as f32 / COLS as f32 - 0.5) * std::f32::consts::TAU;
++            let a = sample(&lower, angle);
++            let b = sample(&upper, angle);
++            let mut p = profile(a, b, j as f32 / ROWS as f32);
++            let delta = profile(a, b, (j + 1) as f32 / ROWS as f32).position
++                - profile(a, b, (j - 1) as f32 / ROWS as f32).position;
++            p.normal = delta.truncate().extend(p.normal.w);
++            row.push(chart(p, b, a, j as f32 / ROWS as f32));
++        }
++        for i in 0..COLS {
++            let around = row[(i + 1) % COLS].position - row[(i + COLS - 1) % COLS].position;
++            let normal = around
++                .truncate()
++                .cross(row[i].normal.truncate())
++                .normalize();
++            row[i].normal = normal.extend(row[i].normal.w);
++        }
++        rows.push(rim(row)?);
++    }
++    rows.push(upper);
++    let bridge = output.len();
++    let mut last = Vec::new();
++    for row in rows {
++        let mut ids = Vec::with_capacity(row.len());
++        for v in row {
++            ensure!(
++                v.position.is_finite() && v.normal.is_finite(),
++                "invalid neck point"
++            );
++            let id = spare.next().context("no space for the neck in this body")?;
++            vertices[id as usize] = v;
++            ids.push((xy(v).to_angle(), id));
++        }
++        if !last.is_empty() {
++            join(&last, &ids, &mut output);
++        }
++        last = ids;
++    }
++    // Duplicate only corners crossing the nape. Positions and skinning
++    // stay identical on the two sides of the UV split.
++    let mut split = HashMap::new();
++    for face in output[bridge..].as_chunks_mut::<3>().0 {
++        let anchor = vertices[face[0] as usize].uv.x;
++        for id in &mut face[1..] {
++            let mut v = vertices[*id as usize];
++            let shift = (anchor - v.uv.x).round();
++            if shift != 0. {
++                let key = (*id, shift as i32);
++                if let Some(&copy) = split.get(&key) {
++                    *id = copy;
++                } else {
++                    v.uv.x += shift;
++                    let copy = spare.next().context("no space for the nape UV split")?;
++                    vertices[copy as usize] = v;
++                    split.insert(key, copy);
++                    *id = copy;
++                }
++            }
++        }
++    }
++    ensure!(output.len() <= indices.len(), "neck outside skin budget");
++    indices[..output.len()].copy_from_slice(&output);
++    Ok(output.len())
++}
++
++/// Verify the actual joined model, including both UV splits. The two skins
++/// and the bridge use independent indices. Compare the bits of their XYZ
++/// positions to find even a one-ULP split between the moving surfaces.
++#[cfg(test)]
++pub(super) fn verify(scene: &crate::scene::Scene, actor: usize) -> Result<()> {
++    use crate::{motion::Kind, nvidia::layers::Layer};
++    let top = super::neck::cut(scene.actors[actor].walk.stature);
++    let in_band = |p: Vec3| p.z >= base_height(top, p.y) - 0.000001 && p.z <= top;
++    let key = |v: Vec3| v.to_array().map(f32::to_bits);
++    let mut edges = HashMap::new();
++    let mut faces = 0;
++    let mut head = 0;
++    for part in &scene.parts {
++        if part.actor != actor || part.kind != Kind::Skinned || part.layer != Some(Layer::Skin) {
++            continue;
++        }
++        let native = part.name.starts_with("Nobody | ");
++        let start = 3 * part.first as usize;
++        let ids = &scene.indices[start..start + 3 * part.count as usize];
++        for tri in ids.as_chunks::<3>().0 {
++            let v = tri.map(|i| scene.vertices[i as usize]);
++            let p = v.map(|v| v.position.truncate());
++            if native {
++                ensure!(p.iter().all(|p| p.z >= top), "native shoulders remain");
++                head += 1;
++            } else {
++                ensure!(p.iter().all(|p| p.z <= top), "resident face remains");
++            }
++            if p.into_iter().all(in_band) {
++                let area = (p[1] - p[0]).cross(p[2] - p[0]);
++                let normal = v.iter().map(|v| v.normal.truncate()).sum::<Vec3>();
++                ensure!(area.dot(normal) > 0., "folded or degenerate neck triangle");
++                faces += 1;
++            }
++            for k in 0..3 {
++                let (a, b) = (p[k], p[(k + 1) % 3]);
++                if in_band(a) && in_band(b) {
++                    let (a, b) = (key(a), key(b));
++                    let e = edges.entry((a.min(b), a.max(b))).or_insert((0, 0));
++                    e.0 += 1;
++                    e.1 += if a < b { 1 } else { -1 };
++                }
++            }
++        }
++    }
++    ensure!(head > 0 && faces > 2 * (ROWS - 1) * COLS, "missing seam");
++    ensure!(
++        edges.values().all(|&e| e == (2, 0)),
++        "exposed or reversed neck edge"
++    );
++    eprintln!(
++        "Nobody neck: {faces} triangles, {} paired edges, {head} head triangles",
++        edges.len()
++    );
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn stitching_uses_each_boundary_edge_once_with_opposite_winding() {
++        let a = [(-2., 0), (0., 1), (2., 2)];
++        let b = [(-3., 3), (-1., 4), (0., 5), (1., 6), (2.5, 7)];
++        let mut ids = vec![];
++        join(&a, &b, &mut ids);
++        assert_eq!(ids.len(), 3 * (a.len() + b.len()));
++        let mut edges = BTreeSet::new();
++        for face in ids.as_chunks::<3>().0 {
++            for i in 0..3 {
++                let (u, v) = (face[i], face[(i + 1) % 3]);
++                if !edges.remove(&(v, u)) {
++                    assert!(edges.insert((u, v)));
++                }
++            }
++        }
++        assert_eq!(
++            edges,
++            BTreeSet::from([
++                (0, 1),
++                (1, 2),
++                (2, 0),
++                (4, 3),
++                (5, 4),
++                (6, 5),
++                (7, 6),
++                (3, 7)
++            ])
++        );
++    }
++
++    #[test]
++    fn both_skin_charts_are_filtered_in_linear_light() -> Result<()> {
++        // Two texels, one black and one white. One map holds roughness
++        // in colour alpha and the other in the green channel of ORM.
++        let maps = [
++            0x80000002, 1, 0x40000000, 0xc0ffffff, 0, 0, 2, 1, 0xff000000, 0xffffffff, 0, 0,
++            0x4000, 0xc000,
++        ];
++        for at in [0., 6.] {
++            let v = Vertex {
++                position: Vec4::new(0., 0., 1.45, 1.),
++                normal: Vec4::new(0., -1., 0., 0.026),
++                color: Vec3::ONE.extend(0.),
++                uv: Vec4::new(0.5, 0.5, at, 0.),
++            };
++            let baked = skin::plain(v, &maps)?;
++            assert_eq!(baked.color, Vec3::splat(0.5).extend(0.));
++            assert!((baked.position.w - 128. / 255.).abs() < 1e-6);
++            assert_eq!(baked.normal, v.normal);
++            assert_eq!(baked.uv.z, -1.);
++        }
++        Ok(())
++    }
++}
+diff --git a/src/scene/nobody/seam/skin.rs b/src/scene/nobody/seam/skin.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..59350c84520c5688c38e641f6463aec15b0c10cf
+--- /dev/null
++++ b/src/scene/nobody/seam/skin.rs
+@@ -0,0 +1,71 @@
++//! Read both skin charts in linear light to match their colour at the neck.
++//! The join itself carries the native head's UV chart and normal field.
++use crate::scene::{Vertex, fold};
++use anyhow::{Context, Result, ensure};
++use glam::Vec4;
++
++fn linear(byte: u8) -> f32 {
++    let x = f32::from(byte) / 255.;
++    if x <= 0.04045 {
++        x / 12.92
++    } else {
++        ((x + 0.055) / 1.055).powf(2.4)
++    }
++}
++
++/// Repeat and filter in linear space as in visibility.glsl. Folded maps
++/// carry roughness in colour alpha, full maps in the green channel of ORM.
++fn coating(uv: Vec4, maps: &[u32]) -> Result<Vec4> {
++    let record = maps.get(uv.z as usize..).context("missing skin chart")?;
++    let (w, h, planes) = fold::shape(record.get(..2).context("short skin header")?);
++    ensure!(
++        w > 0 && h > 0 && w <= (record.len() - 2) / planes / h,
++        "invalid skin chart"
++    );
++    let axis = |u: f32, n: usize| {
++        let p = (u - u.floor()) * n as f32 - 0.5;
++        let a = (p.floor() as isize).rem_euclid(n as isize) as usize;
++        (a, (a + 1) % n, p - p.floor())
++    };
++    let (x0, x1, u) = axis(uv.x, w);
++    let (y0, y1, v) = axis(uv.y, h);
++    let sample = |x, y| {
++        let i: usize = 2 + y * w + x;
++        let [r, g, b, a] = record[i].to_le_bytes();
++        let rough = if planes == 2 {
++            a
++        } else {
++            record[i + 2 * w * h].to_le_bytes()[1]
++        };
++        Vec4::new(linear(r), linear(g), linear(b), f32::from(rough) / 255.)
++    };
++    let row = |y| sample(x0, y).lerp(sample(x1, y), u);
++    Ok(row(y0).lerp(row(y1), v))
++}
++
++pub(super) fn plain(mut v: Vertex, maps: &[u32]) -> Result<Vertex> {
++    if v.uv.z >= 0. {
++        let paint = coating(v.uv, maps)?;
++        v.color = (v.color.truncate() * paint.truncate())
++            .min(glam::Vec3::ONE)
++            .extend(v.color.w);
++        v.position.w *= paint.w;
++    }
++    // Invert the village's x,-z,y mapping, then use packed() in
++    // tools/people/skin.py with the head's skin part (2).
++    let q = |m: f32, shift: f32, scale: f32, limit: f32| {
++        ((m * 1000. + shift) * scale)
++            .round_ties_even()
++            .clamp(0., limit) as u32
++    };
++    let x = q(v.position.x, 1024., 32., 65535.);
++    let y = q(v.position.z, 64., 32., 65535.);
++    let z = q(-v.position.y, 512., 16., 16383.);
++    v.uv = Vec4::new(
++        (x | ((y & 255) << 16)) as f32,
++        (z | (2 << 14) | ((y >> 8) << 16)) as f32,
++        -1.,
++        0.,
++    );
++    Ok(v)
++}
+diff --git a/src/scene/nobody/strip.rs b/src/scene/nobody/strip.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..51c70fcb43af79173cf421991b554ab103b5aec4
+--- /dev/null
++++ b/src/scene/nobody/strip.rs
+@@ -0,0 +1,501 @@
++//! Replace only the head of an already fitted resident. Body and clothing
++//! retain their own materials, weights, patterns and order in the wardrobe.
++use super::{Kind, Layer, Scene};
++use crate::people::{Piece, Region, Stretch};
++use crate::scene::hair::{RING, TUBE};
++use anyhow::{Context, Result, ensure};
++
++pub(super) fn strip(scene: &mut Scene, actor: usize) -> Result<()> {
++    let man = scene
++        .actors
++        .get_mut(actor)
++        .context("Nobody needs a resident with motion")?;
++    ensure!(
++        !man.flesh && man.near == 0 && man.walk.mouth.is_none(),
++        "expected a single fitted resident"
++    );
++    let start = scene
++        .parts
++        .iter()
++        .position(|p| p.actor == actor && p.kind == Kind::Skinned && p.layer == Some(Layer::Skin))
++        .context("resident skin")?;
++    let body = scene.parts[start].wear.item;
++    let lo = man
++        .strands
++        .iter()
++        .map(|s| s.to)
++        .min()
++        .context("resident body")?;
++    let hi = man.strands.iter().map(|s| s.to + s.count).max().unwrap();
++    let mut map = vec![0u32; (hi - lo) as usize + 1];
++    let mut root_count = 0usize;
++    let mut kept = 0usize;
++    for part in scene.parts[start..]
++        .iter()
++        .take_while(|p| p.wear.item == body)
++    {
++        let faces = &scene.indices[3 * part.first as usize..][..3 * part.count as usize];
++        match part.layer {
++            // The body asset also owns his waist covering.
++            Some(Layer::Skin | Layer::Cloth) => {
++                let piece = man
++                    .pieces
++                    .iter()
++                    .find(|p| p.range.contains(&faces[0]))
++                    .context("missing resident body binding")?;
++                map[(piece.range.start - lo) as usize..(piece.range.end - lo) as usize].fill(1);
++            }
++            Some(Layer::Hair) => {
++                // Like scene::hair::gather, use the actual triangular rings.
++                // Consecutive segments of one fibre share the entire end ring.
++                let (segments, rest) = faces.as_chunks::<{ TUBE.len() }>();
++                ensure!(rest.is_empty(), "incomplete resident hair tube");
++                let mut last = None;
++                let mut keep = false;
++                for segment in segments {
++                    let i = segment[0];
++                    ensure!(
++                        *segment == TUBE.map(|n| i + n) && i >= lo && i + (2 * RING) as u32 <= hi,
++                        "resident hair topology"
++                    );
++                    if last != Some(i) {
++                        let roots = &scene.vertices[i as usize..][..RING];
++                        let z = roots.iter().map(|v| v.position.z).sum::<f32>() / RING as f32;
++                        keep = z < 1.478 + man.walk.stature;
++                        root_count += 1;
++                        kept += usize::from(keep);
++                    }
++                    if keep {
++                        map[(i - lo) as usize..][..2 * RING].fill(1);
++                    }
++                    last = Some(i + RING as u32);
++                }
++            }
++            Some(Layer::Eyes) => {}
++            _ => anyhow::bail!("unexpected layer on resident body"),
++        }
++    }
++
++    // In-place prefix sum. map[k] now names the first surviving point at or
++    // after k. A discarded corner and its successor have the same number.
++    let mut next = lo;
++    for (k, mark) in map.iter_mut().enumerate() {
++        let keep = std::mem::replace(mark, next) != 0;
++        if keep {
++            scene.vertices[next as usize] = scene.vertices[lo as usize + k];
++            next += 1;
++        }
++    }
++    let removed = hi - next;
++    scene.vertices.copy_within(hi as usize.., next as usize);
++    scene
++        .vertices
++        .truncate(scene.vertices.len() - removed as usize);
++    if !scene.wind.is_empty() {
++        // Resident vertices are independent of the vegetation wind field.
++        scene.wind.truncate(scene.vertices.len());
++    }
++    let remap = |i: u32| {
++        if i >= hi {
++            i - removed
++        } else {
++            map[(i - lo) as usize]
++        }
++    };
++    let mut dst = scene.parts[start].first as usize * 3;
++    for mut part in scene.parts.split_off(start) {
++        ensure!(part.actor == actor && !part.lent, "resident must be last");
++        let offset = part.first as usize * 3;
++        let first = dst;
++        for src in (offset..offset + part.count as usize * 3).step_by(3) {
++            let [a, b, c] = scene.indices[src..][..3] else {
++                unreachable!()
++            };
++            if remap(a) == remap(a + 1) {
++                continue;
++            }
++            scene.indices[dst..dst + 3].copy_from_slice(&[a, b, c].map(remap));
++            dst += 3;
++        }
++        if first != dst {
++            part.first = (first / 3) as u32;
++            part.count = ((dst - first) / 3) as u32;
++            scene.parts.push(part);
++        }
++    }
++    scene.indices.truncate(dst);
++    man.pieces.retain_mut(|p| {
++        p.range = remap(p.range.start)..remap(p.range.end);
++        if p.wear.item == body {
++            p.lids.clear();
++        }
++        !p.range.is_empty()
++    });
++    // Keep the file-to-scene correspondence for each retained run before
++    // hair::gather moves the strand buffers to the tail of the scene.
++    for run in std::mem::take(&mut man.strands) {
++        let mut at = 0;
++        while at < run.count {
++            let start = at;
++            let to = remap(run.to + at);
++            while at < run.count && remap(run.to + at + 1) > remap(run.to + at) {
++                at += 1;
++            }
++            if at > start {
++                man.strands.push(Stretch {
++                    from: run.from + start,
++                    to,
++                    count: at - start,
++                });
++            } else {
++                at += 1;
++            }
++        }
++    }
++    eprintln!(
++        "Resident head removed: {removed} vertices, retained {kept}/{root_count} body strands"
++    );
++    fitted_layers(scene, actor)
++}
++
++/// The linen was sewn to the blue wool on the same hanging surface. Only
++/// independent garments need the inward allowance for sliding under a cote.
++fn fitted_layers(scene: &mut Scene, actor: usize) -> Result<()> {
++    let man = &mut scene.actors[actor];
++    let item = |name: &str| man.items.iter().position(|v| v == name).map(|k| 1u32 << k);
++    let (Some(shirt), Some(cote)) = (item("linen-shirt"), item("blue-wool-cote")) else {
++        return Ok(());
++    };
++    let mut order = crate::people::cloth::Order::default();
++    let (mut linen, mut wool) = (None, None);
++    for piece in &man.pieces {
++        if let Some(pattern) = &piece.cloth {
++            let start = order.first(pattern);
++            if piece.wear.item == shirt {
++                linen = Some(start);
++            } else if piece.wear.item == cote {
++                wool = Some(start);
++            }
++        }
++    }
++    if linen.is_none() || linen != wool {
++        return Ok(());
++    }
++    for piece in &mut man.pieces {
++        if piece.wear.item == shirt {
++            piece.beneath &= !cote;
++        }
++    }
++    let Some(braies) = item("short-linen") else {
++        return Ok(());
++    };
++    let Some(piece) = man.pieces.iter_mut().find(|p| p.wear.item == braies) else {
++        return Ok(());
++    };
++    // The wide skirt is farther away than the normal coverage search in
++    // under::deep. Above the hips the braies lie entirely under both layers.
++    // Keep the lower legs and cuffs in view from below the hem.
++    let hips = 0.84 + 0.69 * man.walk.stature;
++    let at = scene
++        .parts
++        .iter()
++        .position(|p| p.actor == actor && p.wear == piece.wear)
++        .context("missing resident braies")?;
++    let part = &scene.parts[at];
++    let first = part.first as usize;
++    let before = part.count as usize;
++    let count = before + piece.deep.len();
++    let faces = &mut scene.indices.as_chunks_mut::<3>().0[first..first + count];
++    let numbers = cover_waist(faces, &piece.deep, |id| {
++        scene.vertices[id as usize].position.z > hips
++    });
++    let dst = count - numbers.len();
++    if dst == before {
++        return Ok(());
++    }
++    ensure!(dst > 0, "missing braies cuffs");
++    if piece.deep.is_empty() {
++        let mut below = crate::motion::Part::new(&part.name, first + dst, numbers.len(), part.kind);
++        below.actor = actor;
++        below.layer = part.layer;
++        below.placement = part.placement;
++        below.wear = part.wear;
++        below.wear.under |= shirt | cote;
++        scene.parts.insert(at + 1, below);
++    } else {
++        let below = &mut scene.parts[at + 1];
++        ensure!(
++            below.wear.item == braies && below.count as usize == piece.deep.len(),
++            "invalid covered braies range"
++        );
++        below.first = (first + dst) as u32;
++        below.count = numbers.len() as u32;
++    }
++    scene.parts[at].count = dst as u32;
++    piece.deep = numbers.into();
++    eprintln!(
++        "Resident: {} more waistband faces under the hanging shirt and cote",
++        before - dst
++    );
++    Ok(())
++}
++
++/// Walk the original file order across the two runs made by layers::split.
++/// Preserve its deep faces and their original numbers for later reads.
++fn cover_waist(faces: &mut [[u32; 3]], previous: &[u32], above: impl Fn(u32) -> bool) -> Vec<u32> {
++    let before = faces.len() - previous.len();
++    let mut hidden = Vec::new();
++    let mut numbers = Vec::new();
++    let (mut visible, mut deep, mut dst) = (0, 0, 0);
++    for i in 0..faces.len() as u32 {
++        let covered = previous.get(deep) == Some(&i);
++        let face = if covered {
++            deep += 1;
++            faces[before + deep - 1]
++        } else {
++            visible += 1;
++            faces[visible - 1]
++        };
++        if covered || face.into_iter().all(&above) {
++            hidden.push(face);
++            numbers.push(i);
++        } else {
++            faces[dst] = face;
++            dst += 1;
++        }
++    }
++    faces[dst..].copy_from_slice(&hidden);
++    numbers
++}
++
++/// The skin and its neck fibres use the existing neck blend. The eyes and
++/// upper groom are rigid head attachments. All points are in the fitted pose.
++pub(super) fn bind(scene: &mut Scene, actor: usize, first_part: usize) -> Result<()> {
++    let man = scene.actors.get_mut(actor).context("resident")?;
++    let body = scene.parts[..first_part]
++        .iter()
++        .find(|p| p.actor == actor && p.kind == Kind::Skinned && p.layer == Some(Layer::Skin))
++        .context("resident skin")?;
++    let (wear, placement) = (body.wear, body.placement);
++    let skin = scene.parts.get(first_part).context("missing Nobody head")?;
++    ensure!(
++        skin.layer == Some(Layer::Skin),
++        "expected Nobody head skin first"
++    );
++    let start = skin.first;
++    let mut place = man
++        .pieces
++        .iter()
++        .take_while(|p| p.wear.item == wear.item)
++        .count();
++    for (k, part) in scene.parts[first_part..].iter_mut().enumerate() {
++        part.actor = actor;
++        part.placement = placement;
++        part.wear = wear;
++        let fibre = part.kind == Kind::Skinned && part.layer == Some(Layer::Hair);
++        if k != 0 && !fibre {
++            part.kind = Kind::Head;
++            continue;
++        }
++        part.kind = Kind::Skinned;
++        let ids = &scene.indices[3 * part.first as usize..][..3 * part.count as usize];
++        let first = *ids.iter().min().context("empty head part")?;
++        let end = *ids.iter().max().unwrap() + 1;
++        ensure!(
++            !fibre || ((end - first) as usize).is_multiple_of(RING),
++            "incomplete neck fibre"
++        );
++        man.pieces.insert(
++            place,
++            Piece {
++                range: first..end,
++                wear,
++                over: 0,
++                beneath: 0,
++                deep: Default::default(),
++                region: Region::Body,
++                sewn: vec![],
++                // In the triangle fallback, every vertex in a ring follows
++                // its centre, just as it does in the round-thread path.
++                link: if fibre { RING } else { 1 },
++                cloth: None,
++                lids: vec![],
++            },
++        );
++        place += 1;
++    }
++    // The acceleration builder counts bare parts up to the first garment.
++    // Preserve the order of hair runs for gather(). Vertices can stay put.
++    let at = scene.parts[..first_part]
++        .iter()
++        .rposition(|p| {
++            p.actor == actor
++                && matches!(p.kind, Kind::Head | Kind::Skinned)
++                && p.wear.item == wear.item
++        })
++        .context("resident body")?
++        + 1;
++    if at < first_part {
++        let dest = scene.parts[at].first;
++        let faces = scene.indices.len() / 3 - start as usize;
++        let parts = scene.parts.len() - first_part;
++        scene.indices[3 * dest as usize..].rotate_right(3 * faces);
++        for part in &mut scene.parts[at..first_part] {
++            part.first += faces as u32;
++        }
++        for part in &mut scene.parts[first_part..] {
++            part.first -= start - dest;
++        }
++        scene.parts[at..].rotate_right(parts);
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::motion::Part;
++    use crate::people::{Actor, Wear, tests::level};
++    use crate::scene::{Vertex, hair};
++    use bytemuck::Zeroable;
++    use glam::{Mat4, Quat, Vec3, Vec4};
++
++    #[test]
++    fn waistband_keeps_cuffs_and_source_face_numbers() {
++        use crate::scene::resident::layers;
++        let source: Vec<_> = (0..10).map(|i| [i, i + 1, i + 2]).collect();
++        let mut faces = source.clone();
++        let prior = layers::sort(&mut faces, |f| ![2, 7].contains(&f[0]));
++        let covered = cover_waist(&mut faces, &prior, |i| i >= 5);
++        assert_eq!(covered, [2, 5, 6, 7, 8, 9]);
++        assert_eq!(faces[3], [4, 5, 6]);
++        let mut reloaded = source;
++        layers::sort_like(&mut reloaded, &covered);
++        assert_eq!(faces, reloaded);
++        assert_eq!(cover_waist(&mut faces, &covered, |i| i >= 5), covered);
++        assert_eq!(faces, reloaded);
++    }
++
++    #[test]
++    fn replacement_preserves_body_strands_and_wardrobe() -> Result<()> {
++        let mut scene = Scene::empty();
++        let mut man = Actor {
++            walk: level(0.).into(),
++            beast: None,
++            pieces: vec![],
++            rotation: Quat::IDENTITY,
++            fights: false,
++            flesh: false,
++            items: vec!["body".into(), "shirt".into()],
++            dress: 3,
++            near: 0,
++            wide: vec![0.; 2],
++            strands: vec![Stretch {
++                from: 0,
++                to: 3,
++                count: 25,
++            }],
++            bare: None,
++        };
++        let placement = Mat4::from_translation(Vec3::new(1., 2., 3.));
++        let mut point = Vertex::zeroed();
++        point.uv = Vec4::new(0., 0., -1., 0.);
++        point.normal.w = 0.036;
++        scene.vertices.resize(31, point);
++        scene.vertices[13..25]
++            .iter_mut()
++            .for_each(|v| v.position.z = 1.6);
++        scene.indices.extend([0, 1, 2]);
++        scene.parts.push(Part::new("room", 0, 1, Kind::Static));
++        // The first vertex of the skin is no longer in any triangle.
++        for (range, layer, item, ids) in [
++            (3..7, Layer::Skin, 1, vec![4, 5, 6]),
++            (7..10, Layer::Eyes, 1, vec![7, 8, 9]),
++            (10..25, Layer::Hair, 1, hair::groom(10, &[3, 2])),
++            (25..28, Layer::Cloth, 1, vec![25, 26, 27]),
++            (28..31, Layer::Linen, 2, vec![28, 29, 30]),
++        ] {
++            let mut part = Part::new(
++                "resident",
++                scene.indices.len() / 3,
++                ids.len() / 3,
++                Kind::Skinned,
++            );
++            part.placement = placement;
++            part.wear = Wear { item, under: 0 };
++            part.layer = Some(layer);
++            man.pieces.push(Piece {
++                range,
++                wear: part.wear,
++                over: 0,
++                beneath: 0,
++                deep: Default::default(),
++                region: Region::Body,
++                sewn: vec![],
++                link: 1,
++                cloth: None,
++                lids: vec![],
++            });
++            scene.indices.extend(ids);
++            scene.parts.push(part);
++        }
++        scene.actors.push(man);
++        strip(&mut scene, 0)?;
++        assert_eq!(scene.vertices.len(), 22);
++        assert_eq!(scene.actors[0].pieces[1].range, 7..16);
++        assert_eq!(scene.actors[0].pieces[3].range, 19..22);
++        assert_eq!(scene.vertices[15].position.z, 1.6);
++        assert_eq!(scene.people().unwrap().vertex, 3);
++        let first = scene.parts.len();
++        point.normal.w = 0.046521;
++        scene.vertices.resize(40, point);
++        for (k, ring) in scene.vertices[28..].chunks_exact_mut(RING).enumerate() {
++            for v in ring {
++                v.uv = Vec4::new(0.25, -0.5 - k as f32, -1., 0.);
++            }
++        }
++        for (layer, kind, ids) in [
++            (Layer::Skin, Kind::Head, vec![22, 23, 24]),
++            (Layer::Eyes, Kind::Head, vec![25, 26, 27]),
++            (Layer::Hair, Kind::Head, hair::groom(28, &[2])),
++            (Layer::Hair, Kind::Skinned, hair::groom(34, &[2])),
++        ] {
++            let mut part = Part::new(
++                "Nobody | test",
++                scene.indices.len() / 3,
++                ids.len() / 3,
++                kind,
++            );
++            part.layer = Some(layer);
++            scene.indices.extend(ids);
++            scene.parts.push(part);
++        }
++        bind(&mut scene, 0, first)?;
++        hair::gather(&mut scene);
++        assert_eq!(scene.actors[0].pieces[3].range, 22..25);
++        assert_eq!(scene.actors[0].pieces[4].range, 34..40);
++        assert_eq!(scene.actors[0].pieces[4].link, RING);
++        assert_eq!(scene.actors[0].pieces[5].range, 19..22);
++        assert_eq!(scene.parts[4].layer, Some(Layer::Skin));
++        assert_eq!(scene.parts[5].layer, Some(Layer::Eyes));
++        assert_eq!(scene.parts[6].kind, Kind::Head);
++        assert_eq!(scene.parts[7].kind, Kind::Skinned);
++        assert_eq!(scene.parts[7].placement, placement);
++        assert_eq!(scene.parts[8].layer, Some(Layer::Linen));
++        assert_eq!(scene.hair.as_ref().unwrap().vertex, 28);
++        assert_eq!(scene.hair.as_ref().unwrap().specular, 0.046521);
++        assert_eq!(scene.vertices[28].uv, Vec4::new(0.25, -0.5, -1., 0.));
++        assert_eq!(scene.vertices[39].uv, Vec4::new(0.25, -3.5, -1., 0.));
++        assert_eq!(scene.vertices[7].normal.w, 0.036);
++        assert_eq!(scene.vertices[7].uv, Vec4::new(0., 0., -1., 0.));
++        let mut preceding = 0;
++        let mut parts: Vec<_> = scene.parts.iter().collect();
++        parts.sort_by_key(|p| p.first);
++        for p in parts {
++            assert_eq!(p.first, preceding);
++            preceding += p.count;
++        }
++        assert_eq!(3 * preceding as usize, scene.indices.len());
++        Ok(())
++    }
++}
+diff --git a/tools/nobody-walk.ps1 b/tools/nobody-walk.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..74385dce8f788cf4382640e763ce76c4d894b70a
+--- /dev/null
++++ b/tools/nobody-walk.ps1
+@@ -0,0 +1,51 @@
++#Requires -Version 7
++# Generate camera keys only. The game evaluates the original resident's
++# planted contacts, body articulation, hair and clothing at each time.
++param([Parameter(Mandatory)] $Actor, [int] $Width, [int] $Height)
++$ErrorActionPreference = 'Stop'
++$steps = @($Actor.motion.steps)
++$n = $steps.Count
++$feet = @($Actor.motion.stance)
++if (-not $Actor.motion.stance) {
++    $feet = @(@{translation=@(0.,0.,0.)}, @{translation=@(0.,0.,0.)})
++}
++$feet += $steps
++# The support-curve keys match Walk::travel in src/people/stride.rs.
++# Keep the camera off the additional lateral sway of the hips.
++$times = @(($steps[0].time - 0.635)) + @($steps.time)
++$positions = @()
++$velocity = @()
++for ($i=0; $i -le $n; $i++) {
++    $positions += ,@(0..2 | ForEach-Object {
++        0.5 * ($feet[$i].translation[$_] + $feet[$i+1].translation[$_])
++    })
++}
++for ($i=0; $i -le $n; $i++) {
++    $velocity += ,@(0..2 | ForEach-Object {
++        if ($i -eq 0 -or $i -eq $n) { 0.0 }
++        else { ($positions[$i+1][$_] - $positions[$i-1][$_]) / ($times[$i+1] - $times[$i-1]) }
++    })
++}
++$range = 3.85
++$hfov = 360.0 / [Math]::PI * [Math]::Atan(0.5 * 2.14 * $Width / $Height / $range)
++$c, $s = [Math]::Cos($Actor.yaw), [Math]::Sin($Actor.yaw)
++$count = [int][Math]::Ceiling(60.0 * ($times[-1] + 0.65))
++$i = 0
++for ($frame=0; $frame -lt $count; $frame++) {
++    $time = $frame / 60.0
++    while ($i -lt $n-1 -and $time -ge $times[$i+1]) { $i++ }
++    $dt = $times[$i+1] - $times[$i]
++    $u = [Math]::Clamp((($time - $times[$i]) / $dt),0.0,1.0)
++    $h = $u*$u*(3.0 - 2.0*$u)
++    $dx, $dy, $dz = 0..2 | ForEach-Object {
++        (1.0-$h) * $positions[$i][$_] + $h * $positions[$i+1][$_] +
++            $dt*$u*(1.0-$u)*((1.0-$u)*$velocity[$i][$_] - $u*$velocity[$i+1][$_])
++    }
++    $x = $Actor.origin[0] + $c*$dx - $s*$dy
++    $y = $Actor.origin[1] + $s*$dx + $c*$dy
++    $z = $Actor.origin[2] + $dz
++    $pan = $frame / ($count-1.0)
++    $yaw = $Actor.yaw + (4. + 32.*$pan*$pan*(3.-2.*$pan))*[Math]::PI/180.
++    $eye = @(($x + $range*[Math]::Sin($yaw)),($y - $range*[Math]::Cos($yaw)),($z + 1.19))
++    @{ eye=$eye; aim=@($x,$y,($z + 0.875)); fov=$hfov; cut=($frame -eq 0); time=@{wind=$time} }
++}
+diff --git a/tools/nobody.ps1 b/tools/nobody.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e4b4a28fb7c5bcc123207d8b38e288e31bb5427
+--- /dev/null
++++ b/tools/nobody.ps1
+@@ -0,0 +1,160 @@
++#Requires -Version 7
++<#
++.SYNOPSIS
++Fit a C++ Nobody head to an EnglandRPG resident and replay his walk in Vulkan.
++.DESCRIPTION
++Uses the headless replay of the live renderer. Each view starts with a camera cut
++and keeps only the final accumulated PNG. Pass -Walk to record the whole
++walk at 60 fps via ffmpeg. No window or input capture is used.
++#>
++[CmdletBinding()]
++param(
++    [Parameter(Mandatory)] [string] $File,
++    [Parameter(Mandatory)] [string] $Destination,
++    [string] $Village = (Join-Path $PSScriptRoot '../out/holding/village.json'),
++    [string] $Resident = (Join-Path $PSScriptRoot '../out/people/second/resident.json'),
++    [string] $Engine = (Join-Path $PSScriptRoot '../target/release/englandrpg.exe'),
++    [ValidateRange(1, 512)] [int] $Frames = 120,
++    [ValidateRange(512, 3840)] [int] $Width = 2560,
++    [ValidateRange(512, 2160)] [int] $Height = 1440,
++    [ValidateSet('village','body','portrait','profile','back','stride')]
++    [string[]] $Views = @('village','body','portrait','profile','stride'),
++    [switch] $Validate,
++    [switch] $Walk
++)
++$ErrorActionPreference = 'Stop'
++$enginePath = (Resolve-Path -LiteralPath $Engine).Path
++$character = (Resolve-Path -LiteralPath $File).Path
++$site = (Resolve-Path -LiteralPath $Village).Path
++$outfit = (Resolve-Path -LiteralPath $Resident).Path
++$actor = Get-Content -LiteralPath $outfit -Raw | ConvertFrom-Json
++if ($Walk) {
++    $encoder = (Get-Command ffmpeg -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
++    if ($Width % 2 -or $Height % 2) { throw 'Video dimensions must be even.' }
++    $Views = @()
++}
++if (-not $actor.motion -or $actor.motion.steps.Count -lt 2) {
++    throw "Expected a fitted resident with a walk in $outfit."
++}
++$plantings = [IO.Path]::ChangeExtension($site, 'plants.json')
++if (-not (Test-Path -LiteralPath $plantings -PathType Leaf)) {
++    throw "Missing prepared planting file $plantings"
++}
++if (-not $env:ENGLANDRPG_DLSS_DIR) {
++    $env:ENGLANDRPG_DLSS_DIR = Join-Path (Split-Path (Split-Path $site)) 'dlss'
++}
++if (Test-Path -LiteralPath $Destination) {
++    throw "Choose a new capture directory. $Destination already exists."
++}
++# Record which native mesh and shader build went into these frames.
++$inputs = @($enginePath, $character, $outfit)
++$skin = [IO.Path]::ChangeExtension($character, 'skin')
++if (Test-Path -LiteralPath $skin -PathType Leaf) { $inputs += $skin }
++$identity = Get-FileHash -LiteralPath $inputs -Algorithm SHA256
++$output = (New-Item -ItemType Directory -Path $Destination).FullName
++$route = Join-Path $output 'route.json'
++$marks = [Collections.Generic.List[int]]::new()
++$poses = [Collections.Generic.List[object]]::new()
++if ($Walk) {
++    $poses.AddRange([object[]]@(& (Join-Path $PSScriptRoot 'nobody-walk.ps1') -Actor $actor -Width $Width -Height $Height))
++}
++# Match the resident's own placement, stance, stature and foot contacts.
++$facing = $actor.yaw * 180.0 / [Math]::PI
++$c, $s = [Math]::Cos($actor.yaw), [Math]::Sin($actor.yaw)
++$head = 1.612 + $actor.motion.stature
++foreach ($name in $Views) {
++    # Angle relative to him, range, camera height, aim height, vertical extent.
++    $angle, $range, $elevation, $target, $extent = switch ($name) {
++        'village'  {  5, 5.1, 1.52, 0.95, 3.25 }
++        'body'     { -4, 3.7, 1.17, 0.87, 2.04 }
++        'portrait' { 15, 0.90, ($head + 0.02), ($head - 0.01), 0.385 }
++        'profile'  { -46, 1.12, ($head + 0.05), ($head - 0.07), 0.48 }
++        'back'     { 175, 3.7, 1.22, 0.87, 2.04 }
++        'stride'   { 40, 3.9, 1.23, 0.86, 2.18 }
++    }
++    $time = 0.315
++    $feet = $actor.motion.stance
++    if ($name -eq 'stride') {
++        # The engine interpolates between the midpoints of successive
++        # pairs of planted feet. At a landing it reaches that pair exactly.
++        $step = [int][Math]::Floor($actor.motion.steps.Count * 0.5)
++        $feet = $actor.motion.steps[($step - 1)..$step]
++        $time = $feet[1].time
++    }
++    # Like people/stride.rs, earlier walks begin in the fitted stance.
++    $dx, $dy, $dz = 0.0, 0.0, 0.0
++    if ($feet) {
++        $dx, $dy, $dz = 0..2 | ForEach-Object { ($feet[0].translation[$_] + $feet[1].translation[$_]) * 0.5 }
++    }
++    $x = $actor.origin[0] + $c*$dx - $s*$dy
++    $y = $actor.origin[1] + $s*$dx + $c*$dy
++    $z = $actor.origin[2] + $dz
++    $yaw = ($facing + $angle) * [Math]::PI / 180.0
++    $eye = @(($x + $range * [Math]::Sin($yaw)), ($y - $range * [Math]::Cos($yaw)), ($z + $elevation))
++    $aim = @($x, $y, ($z + $target))
++    $hfov = 360.0 / [Math]::PI * [Math]::Atan(0.5 * $extent * $Width / $Height / $range)
++    for ($i = 0; $i -lt $Frames; $i++) {
++        $poses.Add(@{eye=$eye; aim=$aim; fov=$hfov; cut=($i -eq 0); time=@{wind=$time}})
++    }
++    $marks.Add($poses.Count - 1)
++}
++ConvertTo-Json -InputObject $poses -Depth 6 -Compress | Set-Content -LiteralPath $route -Encoding utf8NoBOM
++$options = @(
++    $site, '--plantings', $plantings, '--leaf-normals', 'surface', '--micromap', 'auto',
++    '--resident', $outfit, '--nobody', $character, '--depth', '8',
++    '--route', $route, '--sequence', (Join-Path $output 'frames'),
++    '--record', 'movie', '--temporal', '--warmup', '12', '--width', $Width, '--height', $Height,
++    '--nee', '2', '--bounce-nee', '1', '--coverage', '4', '--filmic', '--exposure', '0.95',
++    '--dlss', 'quality', '--dlss-model', 'm', '--ray-reconstruction', 'off', '--dlss-nr', 'off'
++)
++if (-not $Walk) { $options += @('--keyframes', ($marks -join ',')) }
++if ($Validate) { $options += '--validate' }
++# The engine links the Windows GUI subsystem. A pipeline keeps PowerShell
++# attached until its headless replay has finished writing the report.
++& $enginePath @options | Out-Host
++if ($LASTEXITCODE) { throw "EnglandRPG exited with code $LASTEXITCODE" }
++$report = Get-Content -LiteralPath (Join-Path $output 'frames/report.json') -Raw | ConvertFrom-Json -AsHashtable
++$parts = @($report.parts | Where-Object { $_ -like 'Nobody | *' })
++if (-not $parts.Count) { throw 'The scene contains no Nobody geometry.' }
++$layers = @($report.parts | Where-Object { $_ -like 'Resident | *' })
++if (-not $layers.Count) { throw 'The scene contains no resident geometry.' }
++$captures = [ordered]@{}
++if ($Walk) {
++    $source = Join-Path $output 'frames/preview.rgba'
++    $name = Join-Path $output 'walk.mp4'
++    $bytes = [long]$Width * $Height * 4 * $poses.Count
++    if ((Get-Item -LiteralPath $source).Length -ne $bytes) { throw 'Incomplete walk replay' }
++    $encode = @('-nostdin','-v','error','-n','-f','rawvideo','-pix_fmt','rgba','-framerate','60',
++        '-video_size', "${Width}x${Height}", '-i', $source, '-an',
++        '-vf','scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
++        '-c:v','libx264','-preset','fast','-crf','15','-colorspace','bt709','-color_primaries','bt709',
++        '-color_trc','bt709','-movflags','+faststart',$name)
++    & $encoder @encode
++    if ($LASTEXITCODE) { throw "ffmpeg failed with exit code $LASTEXITCODE" }
++    $captures.walk = @{frames=$poses.Count; fps=60; sha256=(Get-FileHash -LiteralPath $name).Hash}
++    Write-Output $name
++}
++for ($i = 0; $i -lt $Views.Count; $i++) {
++    $original = Join-Path $output ('frames/{0:d5}.png' -f $marks[$i])
++    $name = Join-Path $output ($Views[$i] + '.png')
++    Copy-Item -LiteralPath $original -Destination $name
++    $captures[$Views[$i]] = @{frame=$marks[$i]; sha256=(Get-FileHash -LiteralPath $name).Hash}
++    Write-Output $name
++}
++$manifest = [ordered]@{
++    source = $identity
++    scene = $site
++    resident = $outfit
++    outfit = @($actor.items | ForEach-Object { $_.asset })
++    position = $actor.origin
++    yawDegrees = $facing
++    device = $report.device
++    output = @($report.width,$report.height)
++    render = $report.render_size
++    reconstruction = $report.reconstruction
++    temporalFramesPerShot = if ($Walk) { $null } else { $Frames }
++    parts = $parts
++    residentParts = $layers
++    shots = $captures
++}
++ConvertTo-Json -InputObject $manifest -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'capture.json') -Encoding utf8NoBOM

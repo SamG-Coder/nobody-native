@@ -1,0 +1,41 @@
+if(NOT WIN32)
+    return()
+endif()
+
+# Keep the viewer executable relocatable. glslc's C output is an array of
+# SPIR-V words, so no shaders, data files or runtime compiler need shipping.
+set(compiled_shaders)
+foreach(pass IN ITEMS trace post)
+    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${pass}.comp")
+    set(words "${CMAKE_CURRENT_BINARY_DIR}/${pass}.inc")
+    add_custom_command(OUTPUT "${words}"
+        COMMAND Vulkan::glslc --target-env=vulkan1.2 -O -mfmt=c "${shader}" -o "${words}"
+        DEPENDS "${shader}" shaders/light.glsl shaders/shared.glsl shaders/caustic.glsl
+        VERBATIM)
+    list(APPEND compiled_shaders "${words}")
+endforeach()
+add_library(nobody_studio STATIC renderer.cpp ${compiled_shaders})
+target_include_directories(nobody_studio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(nobody_studio PUBLIC nobody_head PRIVATE Vulkan::Vulkan)
+add_executable(nobody_viewer main.cpp window.cpp)
+target_compile_definitions(nobody_viewer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_link_libraries(nobody_viewer PRIVATE nobody_studio windowscodecs ole32 user32 gdi32)
+if(MINGW)
+    target_link_options(nobody_viewer PRIVATE -municode)
+endif()
+if(BUILD_TESTING)
+    add_test(NAME viewer_help COMMAND nobody_viewer --help)
+    add_executable(nobody_caustic_dump ../tests/viewer/caustic/dump.cpp)
+    add_executable(nobody_ear_dump ../tests/viewer/ear/parity.cpp)
+    foreach(test IN ITEMS caustic ear)
+        target_include_directories(nobody_${test}_dump PRIVATE . ../native)
+        add_test(NAME viewer_${test}_parity COMMAND "${NODE_EXECUTABLE}" --experimental-strip-types
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/viewer/${test}/parity.mjs" $<TARGET_FILE:nobody_${test}_dump>)
+    endforeach()
+    option(NOBODY_VIEWER_GPU_TEST "Render the head in a Vulkan 1.2 ray query smoke test" OFF)
+    if(NOBODY_VIEWER_GPU_TEST)
+        add_executable(nobody_studio_check ../tests/viewer/smoke.cpp)
+        target_link_libraries(nobody_studio_check PRIVATE nobody_studio)
+        add_test(NAME viewer_vulkan COMMAND nobody_studio_check)
+    endif()
+endif()

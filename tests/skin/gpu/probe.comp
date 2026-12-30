@@ -1,0 +1,12 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std140) uniform Settings { uvec4 controls; };
+layout(set = 0, binding = 1) uniform texture3D volume;
+layout(set = 0, binding = 2) uniform sampler linearFilter;
+layout(set = 0, binding = 6, std430) buffer Results { uint values[]; };
+
+void main() {
+    float z = 0.25 * float(controls.y + gl_GlobalInvocationID.x);
+    vec4 texel = textureLod(sampler3D(volume, linearFilter), vec3(0.5, 0.5, z), 0.0);
+    values[controls.x + gl_GlobalInvocationID.x] = packUnorm4x8(texel) ^ controls.z;
+}

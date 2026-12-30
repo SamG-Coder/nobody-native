@@ -1,0 +1,33 @@
+# Each parity script runs its own C++ probe and the independent TypeScript
+# implementation. Only the tests use the original implementation as an oracle.
+function(skin_test name path)
+    set(source "${CMAKE_CURRENT_SOURCE_DIR}/${path}/dump.cpp")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${path}/probe.cpp")
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/${path}/probe.cpp")
+    endif()
+    set(target skin_${name}_dump)
+    add_executable(${target} "${source}")
+    target_link_libraries(${target} PRIVATE nobody_skin)
+    set(script "${CMAKE_CURRENT_SOURCE_DIR}/${path}/parity.mjs")
+    add_test(NAME skin_${name}_parity COMMAND "${NODE_EXECUTABLE}" --experimental-strip-types
+        "${script}" $<TARGET_FILE:${target}>
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+endfunction()
+skin_test(atlas atlas)
+skin_test(face atlas/face)
+skin_test(ogrenci atlas/ogrenci)
+skin_test(wrinkles atlas/wrinkles)
+skin_test(region atlas/region)
+skin_test(eyes extra/eyes)
+skin_test(grid extra/grid)
+skin_test(spectrum spectrum)
+add_executable(skin_extra_dump extra/dump.cpp ../../native/skin/extra/kubbe.cpp ../../native/skin/extra/strokes.cpp)
+target_link_libraries(skin_extra_dump PRIVATE nobody_common)
+add_dependencies(skin_extra_dump nobody_tables)
+add_test(NAME skin_extra_parity COMMAND "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extra/parity.mjs" $<TARGET_FILE:skin_extra_dump>
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+add_subdirectory(ages)
+add_subdirectory(passes)
+add_subdirectory(gpu)
+add_executable(skin_material_probe material.cpp)
+target_link_libraries(skin_material_probe PRIVATE nobody_skin)

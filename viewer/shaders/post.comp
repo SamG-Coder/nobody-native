@@ -1,0 +1,273 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "shared.glsl"
+layout(local_size_x=8, local_size_y=8) in;
+
+// Progressive ray samples already integrate the aperture and subpixel jitter.
+// Passes 0..11 diffuse the skin only, 12..21 reconstruct lens glare, and 22
+// applies the photographic response from src/cizici/kamera.wgsl.
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+// RGB channel distances and Gaussian mixture from temel.wgsl (sacilmaD)
+// and yuzey.wgsl (agirlik). The interchange skin map does not expose blood
+// volume separately, so use the reference blood fraction of 0.02.
+const float WD[7] = float[](0.07, 0.10, 0.14, 0.20, 0.28, 0.36, 0.44);
+const vec4 WA[7] = vec4[](
+    vec4(.248, .580, .055, .117), vec4(.179, .484, .114, .223),
+    vec4(.129, .393, .122, .323), vec4(.091, .293, .138, .326),
+    vec4(.065, .215, .134, .296), vec4(.051, .169, .117, .275),
+    vec4(.041, .140, .100, .255));
+const vec3 WB[7] = vec3[](
+    vec3(0), vec3(0), vec3(.027, .007, 0), vec3(.138, .015, 0),
+    vec3(.226, .064, 0), vec3(.249, .139, .001), vec3(.250, .198, .015));
+
+float burley(float d, int band) {
+    int i = 0;
+    for (int k = 1; k < 6; ++k) if (d > WD[k]) i = k;
+    float t = clamp(log(d / WD[i]) / log(WD[i + 1] / WD[i]), 0.0, 1.0);
+    vec4 a = mix(WA[i], WA[i + 1], t);
+    vec3 b = mix(WB[i], WB[i + 1], t);
+    float total = dot(a, vec4(1)) + dot(b, vec3(1));
+    return (band < 4 ? a[band] : b[band - 4]) / total;
+}
+vec3 weight(int band) {
+    return vec3(burley(.36, band), burley(.128, band), burley(.096, band));
+}
+
+vec3 sqrtAlbedo(ivec2 p) {
+    uint a = uint(imageLoad(specular, p).a);
+    vec3 rgb = vec3(uvec3(a, a >> 8, a >> 16) & 255u);
+    return sqrt(max(rgb, vec3(1)) / 255.0);
+}
+
+// Keep the previous diffusion profile and the integrated result in one
+// RGBA32F texel, at the source's half precision. The high half contains a
+// positive, bounded number, preventing NaN and denormal bit patterns. Use an
+// exact power of two for the offset so a black pixel stays exactly black.
+const float PACK_BIAS = 1.0 / 65536.0;
+float pair16(float sum, float blurred) {
+    return uintBitsToFloat(packHalf2x16(clamp(vec2(sum, blurred + PACK_BIAS), 0.0, 65504.0)));
+}
+vec3 previousBlur(vec3 packedValues) {
+    return max(vec3(0), vec3(unpackHalf2x16(floatBitsToUint(packedValues.r)).y,
+                             unpackHalf2x16(floatBitsToUint(packedValues.g)).y,
+                             unpackHalf2x16(floatBitsToUint(packedValues.b)).y) - PACK_BIAS);
+}
+vec3 previousSum(vec3 packedValues) {
+    return vec3(unpackHalf2x16(floatBitsToUint(packedValues.r)).x,
+                unpackHalf2x16(floatBitsToUint(packedValues.g)).x,
+                unpackHalf2x16(floatBitsToUint(packedValues.b)).x);
+}
+
+// The source diffuses sqrt(A) * E in UV space. Reconstruct the same incident
+// quantity from premultiplied diffuse on visible surfaces. Reject distant
+// layers and back-facing discontinuities before bilinear interpolation so
+// the nose, eyelids, hair and silhouette do not bleed into one another.
+vec4 gatherSkin(ivec2 q, vec4 centre, float range, int band, bool vertical) {
+    vec4 surface = imageLoad(geometry, q);
+    float cover = (1.0 - smoothstep(range, 2.0 * range, abs(surface.w - centre.w)))
+                * smoothstep(0.0, .55, dot(surface.xyz, centre.xyz));
+    if (cover <= 0.0) return vec4(0);
+    if (vertical) return imageLoad(scratch, q) * cover;
+    if (band > 3) {
+        vec4 v = imageLoad(filtered, q);
+        return vec4(previousBlur(v.rgb), v.a) * cover;
+    }
+    vec4 v = imageLoad(diffuse, q);
+    return vec4(v.rgb / sqrtAlbedo(q), v.a) * cover;
+}
+void scatter(ivec2 p, ivec2 size, int pass) {
+    bool vertical = (pass & 1) != 0;
+    int band = pass / 2 + 1;
+    vec4 base = imageLoad(diffuse, p);
+    if (base.a <= 0.0) {
+        if (!vertical) imageStore(scratch, p, vec4(0));
+        else if (pass == 11) imageStore(filtered, p, vec4(base.rgb + imageLoad(specular, p).rgb, 1));
+        else imageStore(filtered, p, vec4(0));
+        return;
+    }
+    vec4 geo = imageLoad(geometry, p);
+    // 0.12, 0.25, 0.5 mm directly. Then add variances to reach 1, 2, 4 mm
+    // as in cizici.ts. Project each step in metres through the local tangent
+    // plane, accounting for both depth and the surface's foreshortening.
+    const float sigma[6] = float[](.12, .25, .5, .866, 1.732, 3.464);
+    const float gaussian[4] = float[](.39894, .24197, .05399, .00443);
+    vec4 axis = vertical ? pc.up : pc.right;
+    ivec2 dir = vertical ? ivec2(0, 1) : ivec2(1, 0);
+    float pixel = 2.0 * max(geo.w, 1e-5) * axis.w / float(vertical ? size.y : size.x);
+    float nv = max(.05, abs(dot(geo.xyz, pc.forward.xyz)));
+    float slope = dot(geo.xyz, axis.xyz) / nv;
+    float radius = sigma[band - 1] * .001;
+    float stepPixels = radius / (pixel * sqrt(1.0 + slope * slope));
+    vec4 sum = vec4(0);
+    for (int k = -3; k <= 3; ++k) {
+        float u = k * stepPixels;
+        ivec2 q = p + dir * int(floor(u));
+        float range = max(.0002, pixel + radius * (abs(k) + .5));
+        vec4 a = gatherSkin(clamp(q, ivec2(0), size - 1), geo, range, band, vertical);
+        vec4 b = gatherSkin(clamp(q + dir, ivec2(0), size - 1), geo, range, band, vertical);
+        sum += gaussian[abs(k)] * mix(a, b, fract(u));
+    }
+    vec3 incident = sum.a > 1e-6 ? sum.rgb * (base.a / sum.a) : base.rgb / sqrtAlbedo(p);
+    if (!vertical) {
+        imageStore(scratch, p, vec4(incident, base.a));
+        return;
+    }
+    vec3 result = band == 1 ? weight(0) * base.rgb : previousSum(imageLoad(filtered, p).rgb);
+    result += weight(band) * incident * sqrtAlbedo(p);
+    if (pass == 11) {
+        imageStore(filtered, p, vec4(result + imageLoad(specular, p).rgb, 1));
+    } else {
+        imageStore(filtered, p, vec4(pair16(result.r, incident.r), pair16(result.g, incident.g),
+                                     pair16(result.b, incident.b), base.a));
+    }
+}
+
+// src/cizici/parla.wgsl. The five downsampled levels occupy a vertical
+// strip, starting at (0,0). A second strip at x = width / 2 holds the five
+// upsampled levels. Each dispatch reads and writes disjoint rectangles.
+ivec2 levelSize(ivec2 size, int level) {
+    return max(size >> level, ivec2(1));
+}
+ivec2 origin(ivec2 size, int level, bool up) {
+    int y = 0;
+    for (int i = 1; i < level; ++i) y += max(size.y >> i, 1);
+    return ivec2(up ? size.x >> 1 : 0, y);
+}
+vec3 fetchPixel(ivec2 p, bool full) {
+    return full ? imageLoad(filtered, p).rgb : imageLoad(scratch, p).rgb;
+}
+vec3 bilinear(vec2 uv, ivec2 offset, ivec2 extent, bool full) {
+    vec2 pos = uv * extent - .5;
+    ivec2 q = ivec2(floor(pos));
+    ivec2 a = offset + clamp(q, ivec2(0), extent - 1);
+    ivec2 b = offset + clamp(q + 1, ivec2(0), extent - 1);
+    vec2 f = fract(pos);
+    vec3 top = mix(fetchPixel(a, full), fetchPixel(ivec2(b.x, a.y), full), f.x);
+    vec3 bot = mix(fetchPixel(ivec2(a.x, b.y), full), fetchPixel(b, full), f.x);
+    return mix(top, bot, f.y);
+}
+void glare(ivec2 p, ivec2 size, int pass) {
+    bool up = pass >= 17;
+    int level = up ? 22 - pass : pass - 11;
+    ivec2 extent = levelSize(size, level);
+    if (any(greaterThanEqual(p, extent))) return;
+    vec2 uv = (vec2(p) + .5) / extent;
+    int source = up ? min(level + 1, 5) : level - 1;
+    ivec2 from = origin(size, source, up && level < 5);
+    ivec2 n = levelSize(size, source);
+    vec3 sum = vec3(0);
+    if (!up) {
+        // 13-tap reduction, Jimenez 2014.
+        for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
+            if (((x + y) & 1) != 0) continue;
+            float w = abs(x) < 2 && abs(y) < 2 ? .125 : (x == 0 || y == 0 ? .0625 : .03125);
+            sum += w * bilinear(uv + vec2(x, y) / n, from, n, source == 0);
+        }
+    } else {
+        for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+            float w = (2.0 - abs(x)) * (2.0 - abs(y)) / 16.0;
+            sum += w * bilinear(uv + vec2(x, y) / n, from, n, false);
+        }
+        sum = .75 * sum + .25 * imageLoad(scratch, origin(size, level, false) + p).rgb;
+    }
+    imageStore(scratch, origin(size, level, up) + p, vec4(sum, 1));
+}
+
+// src/cizici/kamera.wgsl. Contrast and highlight compression are split
+// between per-channel and luminance-only terms.
+float shoulder(float x) {
+    if (x <= .45) return x;
+    float t = (x - .45) / .55;
+    return .45 + .55 * t * (1.0 + t / 41.6) / (1.0 + t);
+}
+vec3 tone(vec3 inputRGB) {
+    vec3 c = max(inputRGB, vec3(1e-6));
+    vec4 u = .18 * pow(vec4(c, dot(c, LUMA)) / .18, vec4(1.35));
+    vec3 k = .5 * u.rgb + .5 * c * u.a / dot(c, LUMA);
+    float y = max(dot(k, LUMA), 1e-6);
+    k = max(mix(vec3(y), k, 1.1), vec3(0));
+    vec3 capped = vec3(shoulder(k.r), shoulder(k.g), shoulder(k.b));
+    return y / (y + .006) * (.35 * capped + .65 * k * shoulder(y) / y);
+}
+vec3 srgb(vec3 c) {
+    vec3 k = clamp(c, 0.0, 1.0);
+    return mix(1.055 * pow(k, vec3(1.0 / 2.4)) - .055, 12.92 * k,
+               lessThanEqual(k, vec3(.0031308)));
+}
+float displayLuma(float root) {
+    float y = clamp(shoulder(.18 * pow(root * root / .18, 1.35)), 1e-6, 1.0);
+    y = max(y * y / (y + .006), .0031308);
+    return 1.055 * pow(y, 1.0 / 2.4) - .055;
+}
+float luminanceRoot(ivec2 p) {
+    return sqrt(max(pc.angles.z * dot(imageLoad(filtered, p).rgb, LUMA), 1e-6));
+}
+
+// Match the source's PCG sequence, grain size and correlated colour noise.
+uint hashPixel(uvec2 p, uint seed) {
+    uint h = (p.x * 0x9E3779B1u) ^ (p.y * 0x85EBCA77u + 0x27D4EB2Fu);
+    h = ((h ^ (h >> 15u)) * 0x2C1B3C6Du) ^ (seed * 0xC2B2AE3Du);
+    return (h ^ (h >> 13u)) * 0x297A2D39u;
+}
+float pcg(inout uint h) {
+    uint s = h;
+    h = s * 747796405u + 2891336453u;
+    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return float((w >> 22u) ^ w) / 4294967296.0;
+}
+vec3 grain(vec2 p, uint seed) {
+    uvec2 i = uvec2(floor(p));
+    vec2 f = fract(p);
+    vec3 sum = vec3(0);
+    float sq = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        uvec2 q = uvec2(k & 1, k >> 1);
+        vec2 weights = abs(1.0 - vec2(q) - f);
+        float w = weights.x * weights.y;
+        uint h = hashPixel(i + q, seed);
+        vec3 r;
+        for (int j = 0; j < 3; ++j) r[j] = pcg(h);
+        for (int j = 0; j < 3; ++j) r[j] += pcg(h);
+        sum += w * (r - 1.0);
+        sq += w * w;
+    }
+    return sum * 2.45 / sqrt(sq);
+}
+void photograph(ivec2 p, ivec2 size, bool hasGlare) {
+    vec3 h = imageLoad(filtered, p).rgb;
+    if (hasGlare) {
+        vec2 uv = (vec2(p) + .5) / size;
+        h = mix(h, bilinear(uv, origin(size, 1, true), levelSize(size, 1), false), .028);
+    }
+    vec3 c = srgb(tone(pc.angles.z * h));
+    // Portrait-mode luminance unsharp mask, sigma = 0.9 pixel.
+    float k = exp(-.5 / .81);
+    float root = luminanceRoot(p);
+    float low = 0.0;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        float w = (x == 0 ? 1.0 : k) * (y == 0 ? 1.0 : k);
+        low += w * luminanceRoot(clamp(p + ivec2(x, y), ivec2(0), size - 1));
+    }
+    low /= 1.0 + 4.0 * k + 4.0 * k * k;
+    float sharpen = .6 * (displayLuma(root) - displayLuma(low));
+    vec2 q = (vec2(p) + .4) * min(1.0, 1152.0 / size.y);
+    float g = grain(.9 * q, pc.frame.x + 7u).x;
+    vec3 r = grain(.5 * q, pc.frame.x + 11u);
+    uint seed = hashPixel(uvec2(p), pc.frame.x + 7u);
+    float dither = pcg(seed);
+    dither -= pcg(seed);
+    vec3 noise = (.8 - .25 * c.g) * g + .45 * vec3(r.y, -.3 * (r.y + r.z), r.z) + .5 * dither;
+    imageStore(outputImage, p, vec4(clamp(c + sharpen + noise / 255.0, 0.0, 1.0), 1));
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(pc.frame.yz);
+    if (any(greaterThanEqual(p, size))) return;
+    int pass = int(pc.frame.w);
+    bool hasGlare = size.x >= 2 && size.y >= 16;
+    if (pass < 12) scatter(p, size, pass);
+    else if (pass < 22) {
+        if (hasGlare) glare(p, size, pass);
+    } else photograph(p, size, hasGlare);
+}

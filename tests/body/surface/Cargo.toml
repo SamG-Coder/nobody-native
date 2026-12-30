@@ -1,0 +1,10 @@
+[package]
+name = "nobody-shirt-oracle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+naga = { version = "=31.0.1", features = ["wgsl-in", "spv-out"] }
+ash = { version = "=0.38.0", default-features = false, features = ["loaded","std"] }

@@ -1,0 +1,224 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "shared.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform accelerationStructureEXT world;
+layout(binding=1,std430) readonly buffer Vertices { float attrib[]; };
+layout(binding=2,std430) readonly buffer Indices { uint index[]; };
+layout(binding=3,std430) readonly buffer Meshes { uvec4 meshes[]; };
+layout(binding=4) uniform sampler2D colourMap;
+layout(binding=5) uniform sampler2D normalMap;
+layout(binding=12) uniform sampler3D causticMap;
+
+struct Surface {
+    vec3 p,n,ng,tangent,albedo;
+    vec2 uv;
+    float roughness,f0,oil,film,thin;
+    uint material,meshIndex;
+};
+
+float visibility(vec3 origin,vec3 L,float maxDistance) {
+    rayQueryEXT ray;
+    // Opaque triangles = mask 1, cornea = 2, hair = 4. The thin water/air
+    // boundary transmits light to the substrate below.
+    rayQueryInitializeEXT(ray,world,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsOpaqueEXT,
+                         5u,origin,.000004,L,maxDistance);
+    while(rayQueryProceedEXT(ray)) {}
+    return rayQueryGetIntersectionTypeEXT(ray,true)==gl_RayQueryCommittedIntersectionNoneEXT ? 1. : 0.;
+}
+
+#include "light.glsl"
+
+vec3 unitOr(vec3 v,vec3 fallback) {
+    float len2=dot(v,v);
+    return len2>1.e-22 ? v*inversesqrt(len2) : fallback;
+}
+vec3 ortho(vec3 n) {
+    return normalize(cross(abs(n.z)<.9 ? vec3(0,0,1) : vec3(1,0,0),n));
+}
+vec3 read3(uint i) { return vec3(attrib[i],attrib[i+1],attrib[i+2]); }
+vec2 read2(uint i) { return vec2(attrib[i],attrib[i+1]); }
+vec3 ringCentre(uint v) {
+    uint i=13u*v;
+    return (read3(i)+read3(i+13)+read3(i+26))*(1./3.);
+}
+vec2 films(ivec2 p) {
+    float a=texelFetch(normalMap,clamp(p,ivec2(0),textureSize(normalMap,0)-1),0).a;
+    uint m=uint(round(a*255.));
+    return vec2(m&15u,m>>4u)/15.;
+}
+vec2 skinFilm(vec2 uv) {
+    vec2 p=uv*vec2(textureSize(normalMap,0))-.5;
+    ivec2 t=ivec2(floor(p));
+    vec2 f=fract(p);
+    return mix(mix(films(t),films(t+ivec2(1,0)),f.x),
+               mix(films(t+ivec2(0,1)),films(t+ivec2(1)),f.x),f.y);
+}
+
+bool hit(vec3 o,vec3 d,float tMin,float tMax,uint mask,out Surface s) {
+    rayQueryEXT ray;
+    rayQueryInitializeEXT(ray,world,gl_RayFlagsOpaqueEXT,mask,o,tMin,d,tMax);
+    while(rayQueryProceedEXT(ray)) {}
+    if(rayQueryGetIntersectionTypeEXT(ray,true)==gl_RayQueryCommittedIntersectionNoneEXT) return false;
+    uint m=rayQueryGetIntersectionInstanceCustomIndexEXT(ray,true)+rayQueryGetIntersectionGeometryIndexEXT(ray,true);
+    uvec4 mesh=meshes[m];
+    uint offset=mesh.y+3u*rayQueryGetIntersectionPrimitiveIndexEXT(ray,true);
+    uvec3 ids=uvec3(index[offset],index[offset+1],index[offset+2]);
+    uvec3 addr=13u*(mesh.x+ids);
+    uint a=addr.x,b=addr.y,c=addr.z;
+    vec2 uv=rayQueryGetIntersectionBarycentricsEXT(ray,true);
+    vec3 w=vec3(1.-uv.x-uv.y,uv);
+    vec3 p0=read3(a);
+    vec3 e1=read3(b)-p0, e2=read3(c)-p0;
+    vec2 t0=read2(a+6), t1=read2(b+6)-t0, t2=read2(c+6)-t0;
+    s.p=p0+e1*w.y+e2*w.z;
+    s.uv=t0+t1*w.y+t2*w.z;
+    s.material=mesh.z;
+    s.meshIndex=m;
+    s.ng=unitOr(read3(a+3)*w.x+read3(b+3)*w.y+read3(c+3)*w.z,-d);
+    s.ng=dot(s.ng,d)>0. ? -s.ng : s.ng;
+    s.n=s.ng;
+    s.albedo=read3(a+8)*w.x+read3(b+8)*w.y+read3(c+8)*w.z;
+    vec2 rf=read2(a+11)*w.x+read2(b+11)*w.y+read2(c+11)*w.z;
+    s.roughness=rf.x; s.f0=rf.y; s.oil=.5; s.film=0.; s.thin=0.;
+    vec3 dpdu=(e1*t2.y-e2*t1.y)*(t1.x*t2.y<t1.y*t2.x ? -1. : 1.);
+    s.tangent=unitOr(dpdu-dot(dpdu,s.ng)*s.ng,ortho(s.ng));
+    if(s.material==8u) {
+        // The viewer packs the regenerated transmission term into this
+        // unused channel at upload time. The albedo comes from the atlas.
+        s.thin=clamp(2.*(1.-s.albedo.r),0.,2.);
+        vec4 colour=textureLod(colourMap,s.uv,0.);
+        vec3 detail=textureLod(normalMap,s.uv,0.).rgb*2.-1.;
+        vec2 of=skinFilm(s.uv);
+        s.oil=of.x; s.film=of.y;
+        s.albedo=colour.rgb;
+        s.roughness=colour.a;
+        vec3 bitangent=cross(s.ng,s.tangent);
+        if(dot(bitangent,e2*t1.x-e1*t2.x)*(t1.x*t2.y-t1.y*t2.x)<0.) bitangent=-bitangent;
+        s.n=unitOr(s.tangent*detail.x+bitangent*detail.y+s.ng*detail.z,s.ng);
+    } else if(s.material==3u) {
+        // Every hair segment comprises two consecutive three-point rings.
+        uint r0=min(ids.x,min(ids.y,ids.z))/3u*3u;
+        if(r0+5u<mesh.w) {
+            s.tangent=unitOr(ringCentre(mesh.x+r0+3u)-ringCentre(mesh.x+r0),s.tangent);
+        }
+    }
+    return true;
+}
+
+#include "caustic.glsl"
+
+// Per-pixel Cranley-Patterson rotation of two-dimensional generalized golden
+// ratio sequences. Separate scrambles decorrelate lens, footprint and bounce.
+uint hash32(uint x) {
+    x^=x>>16u; x*=0x7feb352du; x^=x>>15u; x*=0x846ca68bu; return x^(x>>16u);
+}
+vec2 samplePair(uint seed,uint stream) {
+    uvec2 phase=uvec2(hash32(seed+stream),hash32(seed+stream+1u));
+    // Multiplication in fixed point avoids loss of subpixel jitter at high spp.
+    const uvec2 steps[5]=uvec2[5](uvec2(3242174889u,2447445414u),uvec2(2447445414u,1052792409u),
+        uvec2(1847510459u,3242174889u),uvec2(1227133513u,2095577969u),uvec2(2654435769u,1779033703u));
+    return vec2((phase+steps[stream/2u]*pc.frame.x)>>8u)/16777216.;
+}
+vec2 disc(vec2 u) {
+    float a=u.y*6.28318530718;
+    return vec2(cos(a),sin(a))*sqrt(u.x);
+}
+vec3 indirect(Surface s,vec2 xi,vec2 xi2) {
+    vec3 t=ortho(s.ng);
+    vec2 r=disc(xi);
+    vec3 d=t*r.x+cross(s.ng,t)*r.y+s.ng*sqrt(max(0.,1.-xi.x));
+    Surface second;
+    vec3 Li;
+    if(hit(s.p+s.ng*.00002,d,.000004,.4,5u,second)) Li=bounceLight(second,xi2);
+    else Li=studioRoom(s.ng);
+    return s.albedo*Li;
+}
+float encodedAlbedo(vec3 a) {
+    uvec3 q=uvec3(round(clamp(a,0.,1.)*255.));
+    return float(q.x | (q.y<<8u) | (q.z<<16u));
+}
+
+// The original bust sits in front of a curtain. Extend the same material
+// under the boots for the full-length frame, with actual cast shadows from
+// each rectangle and hemisphere visibility at contact with the ground.
+vec3 backdrop(vec3 o,vec3 d,vec2 xi,vec2 ao) {
+    vec3 bg=studioBackdrop(o,d,pc.forward.xyz,pc.right.xyz,pc.up.xyz);
+    if(!bodyFrame() || d.y>=-.001 || o.y<=pc.angles.w) return bg;
+    vec3 p=o+d*((pc.angles.w-o.y)/d.y);
+    float edge=1.-smoothstep(.65,2.25,length(p.xz));
+    if(edge<=0.) return bg;
+    p.y+=.000025;
+    vec3 E=vec3(0.);
+    for(int i=0;i<3;++i) {
+        vec3 L; float dist;
+        vec3 energy=lampSample(studioLamp(i),i,fract(xi+float(i)*vec2(.381966,.618034)),p,L,dist);
+        if(L.y>0.) E+=energy*L.y*visibility(p,L,dist);
+    }
+    vec2 q=disc(ao);
+    float reach=visibility(p,vec3(q.x,sqrt(max(0.,1.-ao.x)),q.y),.24);
+    vec3 floorColour=vec3(.047,.051,.061)*(E/L_PI+studioRoom(vec3(0.,1.,0.))*reach);
+    return mix(bg,floorColour,edge);
+}
+
+void main() {
+    ivec2 xy=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(uvec2(xy),pc.frame.yz))) return;
+    uint seed=hash32(uint(xy.x)+pc.frame.y*uint(xy.y));
+    vec2 jitter=samplePair(seed,0u);
+    vec2 ndc=(vec2(xy)+jitter)*2./vec2(pc.frame.yz)-1.;
+    vec3 Z=pc.forward.xyz,X=pc.right.xyz,Y=pc.up.xyz;
+    vec2 lens=pc.eye.w*disc(samplePair(seed,2u));
+    vec3 offset=X*lens.x+Y*lens.y;
+    vec3 o=pc.eye.xyz+offset;
+    vec3 d=normalize(Z+X*ndc.x*pc.right.w-Y*ndc.y*pc.up.w-offset/pc.forward.w);
+    vec3 D=vec3(0.),S=vec3(0.);
+    vec4 guide=vec4(0.);
+    float coverage=0., packedAlbedo=0.;
+    Surface s;
+    if(hit(o,d,.001,100.,7u,s)) {
+        vec2 xi=samplePair(seed,4u);
+        vec3 diff,gloss;
+        light(s,-d,xi,diff,gloss);
+        guide=vec4(s.ng,dot(s.p-pc.eye.xyz,Z));
+        if(s.material==5u) {
+            // The corneal cap shares its rim with the sclera and has no back
+            // wall. Continue in the optical medium to the actual iris relief.
+            Surface iris;
+            vec3 r=refract(d,s.ng,1./1.336);
+            S=gloss;
+            if(hit(s.p,r,.000004,.03,1u,iris)) {
+                vec3 di=irisLight(s,iris,r,xi);
+                float f=s.f0+(1.-s.f0)*pow(1.-max(0.,dot(s.ng,-d)),5.);
+                S+=(1.-f)*(di+indirect(iris,samplePair(seed,6u),samplePair(seed,8u)));
+            }
+        } else {
+            if(s.material!=3u) diff+=indirect(s,samplePair(seed,6u),samplePair(seed,8u));
+            if(s.material==8u || s.material==1u) {
+                D=diff;
+                S=gloss;
+                coverage=1.;
+                packedAlbedo=encodedAlbedo(s.albedo);
+            } else S=diff+gloss;
+        }
+    } else S=backdrop(o,d,samplePair(seed,4u),samplePair(seed,6u));
+    if(any(isnan(D)) || any(isinf(D))) D=vec3(0.);
+    if(any(isnan(S)) || any(isinf(S))) S=vec3(0.);
+    vec4 diffuseNow=vec4(max(D,vec3(0.)),coverage);
+    vec4 specularNow=vec4(max(S,vec3(0.)),packedAlbedo);
+    if(pc.frame.x>0u) {
+        vec4 oldD=imageLoad(diffuse,xy);
+        vec4 oldS=imageLoad(specular,xy);
+        float amount=1./float(pc.frame.x+1u);
+        diffuseNow=mix(oldD,diffuseNow,amount);
+        specularNow.rgb=mix(oldS.rgb,specularNow.rgb,amount);
+        if(coverage==0. && oldD.a>0.) {
+            guide=imageLoad(geometry,xy);
+            specularNow.a=oldS.a;
+        }
+    }
+    imageStore(geometry,xy,guide);
+    imageStore(diffuse,xy,diffuseNow);
+    imageStore(specular,xy,specularNow);
+}
